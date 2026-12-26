@@ -92,8 +92,8 @@ use core_city::{
     DistrictPolicyRequest, DistrictPolicyStore, DistrictSummary, Economy, EconomyTick,
     EditBatchError, EventError, EventKind, EventRequest, EventStatus, EventStore, FireBuilding,
     FireState, FireStation, FireStore, HealthConsumer, HealthStore, Home, Household, IndustryKind,
-    IndustryStore, InfrastructureCosts, LandValueEntry, LandValueError, LandValueInput,
-    LandValueStore, LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
+    IndustryStore, InfrastructureCosts, LandValueError, LandValueInput, LandValueStore,
+    LifecycleTick, Lot, LotError, LotRequest, LotStore, MaterializationBudget,
     MaterializationSelection, MaterializedCitizen, MotionLeg, NamedCitizens, NamedSave, PackError,
     PathKind, PathRequest, PathSegment, PedestrianFlow, PedestrianReport, PedestrianStore,
     PlacedBlueprintEdit, Placement, PlacementError, PlacementRequest, PlacementStore,
@@ -8971,6 +8971,7 @@ impl TownsmithCore {
             .services
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
         let land_values = self
             .land_values
             .lock()
@@ -9038,14 +9039,23 @@ impl TownsmithCore {
                 None => (0.0, String::new(), 0_u64),
             }
         };
-        let (land_value_total, rent_total) = land_values
-            .as_ref()
-            .filter(|store| {
-                placements
-                    .as_ref()
-                    .is_none_or(|placements| placements.seed == store.seed)
-            })
-            .map_or((0.0, 0.0), |store| land_value_totals(Some(store)));
+        let (land_value_total, rent_total) = match land_values.as_ref().filter(|store| {
+            placements
+                .as_ref()
+                .is_none_or(|placements| placements.seed == store.seed)
+        }) {
+            Some(store) => {
+                let penalties = land_value_crime_penalties(
+                    store.seed,
+                    store,
+                    placements.as_ref(),
+                    settlements.as_ref(),
+                    crime.as_ref(),
+                );
+                land_value_totals(Some(store), &penalties)
+            }
+            None => (0.0, 0.0),
+        };
         let (transit_riders, transit_coverage) = match transit.as_ref().filter(|store| {
             placements
                 .as_ref()
@@ -15035,14 +15045,38 @@ impl TownsmithCore {
     /// Rows cover one completed placement each with `placement_id`, `value`,
     /// `area_m2`, `monthly_rent`, `kind`, and a nested `signals` summary.
     /// `open` is false until the first [`Self::land_value_tick`].
+    ///
+    /// Derived rows apply one final deterministic policy multiplier on top of
+    /// the cached core score: when the placement centre is attributed to a
+    /// settlement with a tracked covered `CrimeState` in a same-seed open
+    /// `CrimeStore`, `CrimeState::land_value_penalty()` multiplies the score
+    /// (clamped `0..=3`), and derived rent uses the same penalized value. Any
+    /// missing, untracked, neutral, outside-settlement, or foreign-seed store
+    /// keeps the stored core value/rent unchanged. The call is read-only: it
+    /// never ticks, mutates a store, opens a cache, or changes save bytes.
     #[func]
     fn land_value_state(&self) -> VarDictionary {
+        let world = self.world.lock().unwrap_or_else(|error| error.into_inner());
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
         let guard = self
             .land_values
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         match guard.as_ref() {
-            Some(store) => land_value_payload(store),
+            Some(store) => {
+                let penalties = land_value_crime_penalties(
+                    store.seed,
+                    store,
+                    world.as_ref(),
+                    settlements.as_ref(),
+                    crime.as_ref(),
+                );
+                land_value_payload(store, &penalties)
+            }
             None => land_value_closed_payload(),
         }
     }
@@ -15060,15 +15094,20 @@ impl TownsmithCore {
     /// When available, `score` / `value` mirror `core_city::land_value` over
     /// the exact signal helpers used by [`Self::refresh_land_values`]:
     /// operational service and utility coverage, park zone share in the 64 m
-    /// neighborhood, crime safety equal to police coverage, nearest completed
-    /// industry proximity, road noise, and the live condition of a completed
-    /// placement whose footprint contains the point (pristine `1.0` on open
-    /// ground). At a completed placement's centre the score matches that
-    /// placement's cached `land_value_state()` row. `rent_factor` is the
-    /// clamped multiplier and the two per-m² rents use `core_city::monthly_rent`.
-    /// This is a derived read: it never ticks, writes a store, opens the
-    /// optional cache, or changes a save/checksum, including under D-035
-    /// read-only inspection.
+    /// neighborhood, crime safety, nearest completed industry proximity, road
+    /// noise, and the live condition of a completed placement whose footprint
+    /// contains the point (pristine `1.0` on open ground). Cells attributed to
+    /// a settlement with a tracked covered `CrimeState` in the same-seed
+    /// `CrimeStore` use that state's actual `safety` for `crime_safety` and
+    /// multiply the clamped core score by `land_value_penalty()` (additive
+    /// `crime_tracked` / `crime_land_value_penalty` / `crime_safety_source`
+    /// fields report the policy); otherwise `crime_safety` stays the police
+    /// coverage proxy with neutral penalty `1.0`. At a completed placement's
+    /// centre the score matches that placement's cached `land_value_state()`
+    /// row. `rent_factor` is the clamped multiplier and the two per-m² rents
+    /// use `core_city::monthly_rent`. This is a derived read: it never ticks,
+    /// writes a store, opens the optional cache, or changes a save/checksum,
+    /// including under D-035 read-only inspection.
     #[func]
     fn land_value_cell(&self, seed: i64, cell_x: f64, cell_z: f64) -> VarDictionary {
         let Ok(seed) = u64::try_from(seed) else {
@@ -15085,6 +15124,11 @@ impl TownsmithCore {
     }
 
     /// Engine-free assessment behind [`Self::land_value_cell`].
+    ///
+    /// Lock order follows the documented bridge order: world -> construction
+    /// -> roads -> settlements -> economy (released immediately) -> utilities
+    /// -> services -> zones -> crime -> land_values. The crime store is read
+    /// before the optional land-value cache and is never mutated.
     fn land_value_cell_report(
         &self,
         seed: u64,
@@ -15103,26 +15147,33 @@ impl TownsmithCore {
             .construction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now_s = self
-            .economy
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .filter(|economy| economy.seed == seed)
-            .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
-        let services = self
-            .services
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if services
-            .as_ref()
-            .is_some_and(|services| services.seed != seed)
-        {
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        if roads.as_ref().is_some_and(|roads| roads.seed != seed) {
             return Err((
                 "seed_mismatch",
-                "the services store belongs to a different seed".to_string(),
+                "the road store belongs to a different seed".to_string(),
             ));
         }
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if settlements.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the settlement layer belongs to a different seed".to_string(),
+            ));
+        }
+        let now_s = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            economy
+                .as_ref()
+                .filter(|economy| economy.seed == seed)
+                .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS)
+        };
         let utilities = self
             .utilities
             .lock()
@@ -15136,6 +15187,19 @@ impl TownsmithCore {
                 "the utilities store belongs to a different seed".to_string(),
             ));
         }
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if services
+            .as_ref()
+            .is_some_and(|services| services.seed != seed)
+        {
+            return Err((
+                "seed_mismatch",
+                "the services store belongs to a different seed".to_string(),
+            ));
+        }
         let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
         if zones.as_ref().is_some_and(|zones| zones.seed != seed) {
             return Err((
@@ -15143,11 +15207,11 @@ impl TownsmithCore {
                 "zones belong to a different seed".to_string(),
             ));
         }
-        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
-        if roads.as_ref().is_some_and(|roads| roads.seed != seed) {
+        let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+        if crime.as_ref().is_some_and(|store| store.seed != seed) {
             return Err((
                 "seed_mismatch",
-                "the road store belongs to a different seed".to_string(),
+                "the crime store belongs to a different seed".to_string(),
             ));
         }
         let land_values = self
@@ -15170,6 +15234,8 @@ impl TownsmithCore {
                 input: None,
                 score: None,
                 land_values_open,
+                crime_tracked: false,
+                crime_land_value_penalty: 1.0,
                 reason: "no_world",
             });
         };
@@ -15225,7 +15291,9 @@ impl TownsmithCore {
         let industry_proximity =
             industry_proximity_at(&industry_centers, placement_id.unwrap_or(u64::MAX), point);
         let road_noise = road_noise_at(roads.as_ref(), seed, point);
-        let input = LandValueInput {
+        let settlement_id = settlement_id_at_cell(settlements.as_ref(), seed, cell_x, cell_z);
+        let crime_state = tracked_crime_state_for(crime.as_ref(), seed, settlement_id);
+        let base_input = LandValueInput {
             school_coverage,
             clinic_coverage,
             fire_coverage,
@@ -15237,9 +15305,10 @@ impl TownsmithCore {
             industry_proximity,
             road_noise,
             condition,
-        }
-        .sanitized();
-        let score = core_city::land_value(&input);
+        };
+        let (input, crime_tracked, crime_land_value_penalty) =
+            land_value_input_with_crime(base_input, crime_state);
+        let score = core_city::land_value_with_penalty(&input, crime_land_value_penalty);
         Ok(LandValueCellReport {
             seed,
             cell_x,
@@ -15248,6 +15317,8 @@ impl TownsmithCore {
             input: Some(input),
             score: Some(score),
             land_values_open,
+            crime_tracked,
+            crime_land_value_penalty,
             reason: "",
         })
     }
@@ -15255,9 +15326,10 @@ impl TownsmithCore {
     /// Refresh cached land values and rents for every completed placement.
     ///
     /// Signals come from operational service and utility sites, park zone
-    /// share in the placement neighborhood, police coverage as crime safety,
-    /// nearby completed industry, nearby roads, and the building's live
-    /// condition. An empty result leaves the optional cache closed.
+    /// share in the placement neighborhood, crime safety (the tracked
+    /// settlement `CrimeState::safety` when available, otherwise police
+    /// coverage), nearby completed industry, nearby roads, and the building's
+    /// live condition. An empty result leaves the optional cache closed.
     #[func]
     fn land_value_tick(&self, seed: i64) -> VarDictionary {
         if let Some(error) = self.refuse_content_read_only() {
@@ -15287,26 +15359,33 @@ impl TownsmithCore {
             .construction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let now_s = self
-            .economy
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .filter(|economy| economy.seed == seed)
-            .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS);
-        let services = self
-            .services
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if services
-            .as_ref()
-            .is_some_and(|services| services.seed != seed)
-        {
+        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
+        if roads.as_ref().is_some_and(|roads| roads.seed != seed) {
             return Err((
                 "seed_mismatch",
-                "the services store belongs to a different seed".to_string(),
+                "the road store belongs to a different seed".to_string(),
             ));
         }
+        let settlements = self
+            .settlements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if settlements.as_ref().is_some_and(|store| store.seed != seed) {
+            return Err((
+                "seed_mismatch",
+                "the settlement layer belongs to a different seed".to_string(),
+            ));
+        }
+        let now_s = {
+            let economy = self
+                .economy
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            economy
+                .as_ref()
+                .filter(|economy| economy.seed == seed)
+                .map_or(0.0, |economy| economy.days_elapsed * DAY_SECONDS)
+        };
         let utilities = self
             .utilities
             .lock()
@@ -15320,6 +15399,19 @@ impl TownsmithCore {
                 "the utilities store belongs to a different seed".to_string(),
             ));
         }
+        let services = self
+            .services
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if services
+            .as_ref()
+            .is_some_and(|services| services.seed != seed)
+        {
+            return Err((
+                "seed_mismatch",
+                "the services store belongs to a different seed".to_string(),
+            ));
+        }
         let zones = self.zones.lock().unwrap_or_else(|error| error.into_inner());
         if zones.as_ref().is_some_and(|zones| zones.seed != seed) {
             return Err((
@@ -15327,11 +15419,11 @@ impl TownsmithCore {
                 "zones belong to a different seed".to_string(),
             ));
         }
-        let roads = self.roads.lock().unwrap_or_else(|error| error.into_inner());
-        if roads.as_ref().is_some_and(|roads| roads.seed != seed) {
+        let crime = self.crime.lock().unwrap_or_else(|error| error.into_inner());
+        if crime.as_ref().is_some_and(|store| store.seed != seed) {
             return Err((
                 "seed_mismatch",
-                "the road store belongs to a different seed".to_string(),
+                "the crime store belongs to a different seed".to_string(),
             ));
         }
 
@@ -15373,7 +15465,10 @@ impl TownsmithCore {
             let industry_proximity = industry_proximity_at(&industry_centers, placement.id, point);
             let road_noise = road_noise_at(roads.as_ref(), seed, point);
             let condition = placement.condition_at(site.completed_at_s, now_s);
-            let input = LandValueInput {
+            let settlement_id =
+                settlement_id_at_world_pos(settlements.as_ref(), seed, point[0], point[1]);
+            let crime_state = tracked_crime_state_for(crime.as_ref(), seed, settlement_id);
+            let base_input = LandValueInput {
                 school_coverage,
                 clinic_coverage,
                 fire_coverage,
@@ -15386,6 +15481,7 @@ impl TownsmithCore {
                 road_noise,
                 condition,
             };
+            let (input, _, _) = land_value_input_with_crime(base_input, crime_state);
             updates.push((
                 placement.id,
                 placement_area_m2(placement),
@@ -15393,10 +15489,12 @@ impl TownsmithCore {
                 input,
             ));
         }
-        drop(roads);
+        drop(crime);
         drop(zones);
-        drop(utilities);
         drop(services);
+        drop(utilities);
+        drop(settlements);
+        drop(roads);
         drop(construction);
         drop(world);
 
@@ -26707,6 +26805,114 @@ fn settlement_for_consumer(
         .map(|settlement| settlement.id)
 }
 
+/// Containing settlement for one whole-metre world cell (same seed).
+fn settlement_id_at_cell(
+    settlements: Option<&SettlementStore>,
+    seed: u64,
+    cell_x: i64,
+    cell_z: i64,
+) -> Option<u64> {
+    let settlements = settlements.filter(|store| store.seed == seed)?;
+    let x = i32::try_from(cell_x).ok()?;
+    let z = i32::try_from(cell_z).ok()?;
+    settlements.owner_at(x, z).map(|settlement| settlement.id)
+}
+
+/// Containing settlement for one placement centre using the same whole-metre
+/// rounding as `settlement_for_consumer` and `advance_crime`.
+fn settlement_id_at_world_pos(
+    settlements: Option<&SettlementStore>,
+    seed: u64,
+    x: f32,
+    z: f32,
+) -> Option<u64> {
+    let settlements = settlements.filter(|store| store.seed == seed)?;
+    settlements
+        .owner_at(x.round() as i32, z.round() as i32)
+        .map(|settlement| settlement.id)
+}
+
+/// Tracked covered crime state for one settlement in a same-seed store.
+fn tracked_crime_state_for(
+    crime: Option<&CrimeStore>,
+    seed: u64,
+    settlement_id: Option<u64>,
+) -> Option<&CrimeState> {
+    let settlement_id = settlement_id?;
+    crime
+        .filter(|store| store.seed == seed)?
+        .settlement(settlement_id)
+        .filter(|state| state.covered)
+}
+
+/// Apply the tracked per-settlement crime state to a land-value input.
+///
+/// Returns `(sanitized input, tracked, final penalty)`. Without a tracked
+/// covered state the police-coverage proxy stays as `crime_safety` with neutral
+/// penalty `1.0`, preserving existing values and save bytes.
+fn land_value_input_with_crime(
+    input: LandValueInput,
+    crime_state: Option<&CrimeState>,
+) -> (LandValueInput, bool, f64) {
+    match crime_state {
+        Some(state) => {
+            let mut tracked = input;
+            tracked.crime_safety = state.safety as f32;
+            let penalty = state.land_value_penalty();
+            (tracked.sanitized(), true, penalty)
+        }
+        None => (input.sanitized(), false, 1.0),
+    }
+}
+
+/// Deterministic placement-id -> non-neutral final penalty map for cached rows.
+///
+/// Only same-seed stores are consulted; missing, neutral, empty, untracked, or
+/// foreign-seed stores produce no entries, so every cached row keeps its exact
+/// stored value and rent. This only reads stores and never opens or mutates one.
+fn land_value_crime_penalties(
+    seed: u64,
+    store: &LandValueStore,
+    world: Option<&PlacementStore>,
+    settlements: Option<&SettlementStore>,
+    crime: Option<&CrimeStore>,
+) -> BTreeMap<u64, f64> {
+    if store.is_empty() {
+        return BTreeMap::new();
+    }
+    let Some(crime) = crime.filter(|store| store.seed == seed && !store.is_neutral()) else {
+        return BTreeMap::new();
+    };
+    let Some(settlements) = settlements.filter(|store| store.seed == seed) else {
+        return BTreeMap::new();
+    };
+    let Some(world) = world.filter(|store| store.seed == seed) else {
+        return BTreeMap::new();
+    };
+    let mut penalties = BTreeMap::new();
+    for placement in &world.placements {
+        if store.entry(placement.id).is_none() {
+            continue;
+        }
+        let x = placement.center[0].round() as i32;
+        let z = placement.center[2].round() as i32;
+        let Some(settlement) = settlements.owner_at(x, z) else {
+            continue;
+        };
+        let Some(state) = crime
+            .settlement(settlement.id)
+            .filter(|state| state.covered)
+        else {
+            continue;
+        };
+        let penalty = state.land_value_penalty();
+        if penalty != 1.0 {
+            penalties.insert(placement.id, penalty);
+        }
+    }
+    penalties
+}
+
 fn service_closed_payload(consumers: usize) -> VarDictionary {
     let mut result = VarDictionary::new();
     result.set("ok", true);
@@ -26967,28 +27173,79 @@ fn land_value_signals_payload(input: &LandValueInput) -> VarDictionary {
     signals
 }
 
-fn land_value_totals(store: Option<&LandValueStore>) -> (f64, f64) {
-    store.map_or((0.0, 0.0), |store| {
-        store
-            .iter()
-            .fold((0.0, 0.0), |(values, rents), (_, entry)| {
-                (values + f64::from(entry.value), rents + entry.rent)
-            })
+/// Engine-free derived cached row after an optional final policy multiplier.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DerivedLandValueRow {
+    placement_id: u64,
+    value: f32,
+    rent: f64,
+    area_m2: f32,
+    kind: RentKind,
+    input: LandValueInput,
+}
+
+/// Derive cached rows in ascending placement-id order.
+///
+/// The stored entry and save schema are untouched; neutral penalties return
+/// the exact stored value/rent through the additive core derivation.
+fn land_value_derived_rows(
+    store: &LandValueStore,
+    penalties: &BTreeMap<u64, f64>,
+) -> Vec<DerivedLandValueRow> {
+    store
+        .iter()
+        .map(|(placement_id, entry)| {
+            let penalty = penalties.get(&placement_id).copied().unwrap_or(1.0);
+            let value = store
+                .penalized_value_at(placement_id, penalty)
+                .unwrap_or(entry.value);
+            let rent = store
+                .penalized_rent_at(placement_id, penalty)
+                .unwrap_or(entry.rent);
+            DerivedLandValueRow {
+                placement_id,
+                value,
+                rent,
+                area_m2: entry.area_m2,
+                kind: entry.kind,
+                input: entry.input,
+            }
+        })
+        .collect()
+}
+
+fn land_value_totals_from_rows(rows: &[DerivedLandValueRow]) -> (f64, f64) {
+    rows.iter().fold((0.0, 0.0), |(values, rents), row| {
+        (values + f64::from(row.value), rents + row.rent)
     })
 }
 
-fn land_value_row_payload(placement_id: u64, entry: &LandValueEntry) -> VarDictionary {
-    let mut row = VarDictionary::new();
-    row.set("placement_id", placement_id as i64);
-    row.set("value", f64::from(entry.value));
-    row.set("area_m2", f64::from(entry.area_m2));
-    row.set("monthly_rent", entry.rent);
-    row.set("kind", &GString::from(entry.kind.as_str()));
-    row.set(
+fn land_value_totals(store: Option<&LandValueStore>, penalties: &BTreeMap<u64, f64>) -> (f64, f64) {
+    store.map_or((0.0, 0.0), |store| {
+        land_value_totals_from_rows(&land_value_derived_rows(store, penalties))
+    })
+}
+
+fn land_value_row_payload(row: &DerivedLandValueRow) -> VarDictionary {
+    let mut result = VarDictionary::new();
+    result.set("placement_id", row.placement_id as i64);
+    result.set("value", f64::from(row.value));
+    result.set("area_m2", f64::from(row.area_m2));
+    result.set("monthly_rent", row.rent);
+    result.set("kind", &GString::from(row.kind.as_str()));
+    result.set(
         "signals",
-        &land_value_signals_payload(&entry.input).to_variant(),
+        &land_value_signals_payload(&row.input).to_variant(),
     );
-    row
+    result
+}
+
+fn crime_safety_source(tracked: bool) -> &'static str {
+    if tracked {
+        "tracked"
+    } else {
+        "police_coverage"
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -27000,6 +27257,8 @@ struct LandValueCellReport {
     input: Option<LandValueInput>,
     score: Option<f32>,
     land_values_open: bool,
+    crime_tracked: bool,
+    crime_land_value_penalty: f64,
     reason: &'static str,
 }
 
@@ -27087,6 +27346,12 @@ fn land_value_cell_payload(report: &LandValueCellReport) -> VarDictionary {
         report.placement_id.map_or(-1, |id| id as i64),
     );
     result.set("land_values_open", report.land_values_open);
+    result.set("crime_tracked", report.crime_tracked);
+    result.set("crime_land_value_penalty", report.crime_land_value_penalty);
+    result.set(
+        "crime_safety_source",
+        crime_safety_source(report.crime_tracked),
+    );
     result.set(
         "checksum",
         &GString::from(&format!(
@@ -27138,8 +27403,9 @@ fn land_value_closed_payload() -> VarDictionary {
     result
 }
 
-fn land_value_payload(store: &LandValueStore) -> VarDictionary {
-    let (land_value_total, rent_total) = land_value_totals(Some(store));
+fn land_value_payload(store: &LandValueStore, penalties: &BTreeMap<u64, f64>) -> VarDictionary {
+    let derived = land_value_derived_rows(store, penalties);
+    let (land_value_total, rent_total) = land_value_totals_from_rows(&derived);
     let mut result = VarDictionary::new();
     result.set("ok", true);
     result.set("open", true);
@@ -27148,8 +27414,8 @@ fn land_value_payload(store: &LandValueStore) -> VarDictionary {
     result.set("land_value_total", land_value_total);
     result.set("rent_total", rent_total);
     let mut rows: Array<VarDictionary> = Array::new();
-    for (placement_id, entry) in store.iter() {
-        rows.push(&land_value_row_payload(placement_id, entry));
+    for row in &derived {
+        rows.push(&land_value_row_payload(row));
     }
     result.set("placements", &rows.to_variant());
     result.set(
@@ -36034,6 +36300,540 @@ mod tests {
         assert!((cached.score.expect("score") - 2.925).abs() < 1e-5);
         assert_eq!(land_value_cell_snapshot(&core), populated);
         *core.world_content_read_only.lock().expect("read only") = false;
+    }
+
+    fn land_value_crime_harness(seed: u64) -> TownsmithCore {
+        let core = land_value_cell_harness(seed);
+        let mut settlements = SettlementStore::new(seed);
+        for (name, center, radius_m) in [("Alpha", [20, 20], 200), ("Beta", [500, 500], 100)] {
+            settlements
+                .found(&SettlementRequest {
+                    name: name.to_string(),
+                    owner: "player".to_string(),
+                    center,
+                    radius_m,
+                })
+                .expect("settlement");
+        }
+        *core.settlements.lock().expect("settlements") = Some(settlements);
+        core
+    }
+
+    fn crime_store_with(seed: u64, states: &[(u64, f64, f64)]) -> CrimeStore {
+        let mut store = CrimeStore::new(seed);
+        store.day = 7;
+        for &(settlement_id, rate, safety) in states {
+            store.settlements.insert(
+                settlement_id,
+                CrimeState {
+                    covered: true,
+                    rate,
+                    safety,
+                    incidents: 11,
+                },
+            );
+        }
+        store.validate().expect("valid crime store");
+        store
+    }
+
+    type CachedLandValueRow = (u64, f64, f64, f64, f64);
+    type CachedLandValueSignature = (bool, usize, f64, f64, String, Vec<CachedLandValueRow>);
+
+    fn land_value_derived_signature(core: &TownsmithCore) -> CachedLandValueSignature {
+        let world = core.world.lock().expect("world");
+        let settlements = core.settlements.lock().expect("settlements");
+        let crime = core.crime.lock().expect("crime");
+        let land_values = core.land_values.lock().expect("land values");
+        let Some(store) = land_values.as_ref() else {
+            return (false, 0, 0.0, 0.0, String::new(), Vec::new());
+        };
+        let penalties = land_value_crime_penalties(
+            store.seed,
+            store,
+            world.as_ref(),
+            settlements.as_ref(),
+            crime.as_ref(),
+        );
+        let derived = land_value_derived_rows(store, &penalties);
+        let (total, rent) = land_value_totals_from_rows(&derived);
+        let rows = derived
+            .iter()
+            .map(|row| {
+                (
+                    row.placement_id,
+                    f64::from(row.value),
+                    row.rent,
+                    f64::from(row.input.crime_safety),
+                    f64::from(row.input.police_coverage),
+                )
+            })
+            .collect();
+        (
+            true,
+            derived.len(),
+            total,
+            rent,
+            format!("{:016x}", store.checksum()),
+            rows,
+        )
+    }
+
+    fn land_value_crime_snapshot(core: &TownsmithCore) -> (u64, u64, u64, u64) {
+        let (world, construction, services, utilities, zones, roads, open, count, store_checksum) =
+            land_value_cell_snapshot(core);
+        let crime = core
+            .crime
+            .lock()
+            .expect("crime")
+            .as_ref()
+            .map_or(0, CrimeStore::checksum);
+        let settlements = core
+            .settlements
+            .lock()
+            .expect("settlements")
+            .as_ref()
+            .map_or(0, SettlementStore::checksum);
+        (
+            world,
+            construction
+                .wrapping_add(services)
+                .wrapping_add(utilities)
+                .wrapping_add(zones)
+                .wrapping_add(roads)
+                .wrapping_add(settlements)
+                .wrapping_add(crime)
+                .wrapping_add(u64::from(open))
+                .wrapping_add(count as u64)
+                .wrapping_add(store_checksum),
+            crime,
+            settlements,
+        )
+    }
+
+    fn land_value_penalties_for_test(core: &TownsmithCore) -> BTreeMap<u64, f64> {
+        let world = core.world.lock().expect("world");
+        let settlements = core.settlements.lock().expect("settlements");
+        let crime = core.crime.lock().expect("crime");
+        let land_values = core.land_values.lock().expect("land values");
+        let Some(store) = land_values.as_ref() else {
+            return BTreeMap::new();
+        };
+        land_value_crime_penalties(
+            store.seed,
+            store,
+            world.as_ref(),
+            settlements.as_ref(),
+            crime.as_ref(),
+        )
+    }
+
+    #[test]
+    fn land_value_crime_neutral_and_untracked_stores_keep_exact_fallback() {
+        let seed = 2026;
+        let core = land_value_crime_harness(seed);
+        let cells = [(20.0, 20.0), (140.0, 20.0), (500.0, 500.0), (400.0, 400.0)];
+        core.refresh_land_values(seed).expect("baseline refresh");
+        let baseline_reports: Vec<LandValueCellReport> = cells
+            .iter()
+            .map(|&(x, z)| land_value_cell_for_test(&core, seed as i64, x, z).expect("baseline"))
+            .collect();
+        let baseline_state = land_value_derived_signature(&core);
+        let baseline_store = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .clone()
+            .expect("store");
+        let baseline_json = baseline_store.to_json_pretty().expect("json");
+        let baseline_world =
+            attach_optional_land_values("{}", Some(&baseline_store), seed).expect("attach");
+
+        // A closed and an open-but-empty neutral crime store preserve every
+        // cell report, cached row, total, checksum, and save byte exactly.
+        *core.crime.lock().expect("crime") = Some(CrimeStore::new(seed));
+        let neutral_reports: Vec<LandValueCellReport> = cells
+            .iter()
+            .map(|&(x, z)| land_value_cell_for_test(&core, seed as i64, x, z).expect("neutral"))
+            .collect();
+        assert_eq!(neutral_reports, baseline_reports);
+        assert_eq!(land_value_derived_signature(&core), baseline_state);
+        let neutral_store = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .clone()
+            .expect("store");
+        assert_eq!(neutral_store.to_json_pretty().expect("json"), baseline_json);
+        assert_eq!(
+            attach_optional_land_values("{}", Some(&neutral_store), seed).expect("attach"),
+            baseline_world
+        );
+        assert_eq!(
+            attach_crime(&baseline_world, &CrimeStore::new(seed)).expect("neutral crime"),
+            baseline_world
+        );
+
+        // A tracked state for Beta leaves Alpha cells on the exact old fallback,
+        // and an open store with no state for a settlement is untracked.
+        let beta_only = crime_store_with(seed, &[(2, 0.4, 0.5)]);
+        *core.crime.lock().expect("crime") = Some(beta_only.clone());
+        let alpha_cell = land_value_cell_for_test(&core, seed as i64, 20.0, 20.0).expect("alpha");
+        assert_eq!(alpha_cell, baseline_reports[0]);
+        let alpha_work =
+            land_value_cell_for_test(&core, seed as i64, 140.0, 20.0).expect("alpha work");
+        assert_eq!(alpha_work, baseline_reports[1]);
+        let beta_cell =
+            land_value_cell_for_test(&core, seed as i64, 500.0, 500.0).expect("beta tracked");
+        assert!(beta_cell.crime_tracked);
+        assert_ne!(beta_cell, baseline_reports[2]);
+
+        // A neutral/untracked store leaves the cached payload identical too.
+        *core.crime.lock().expect("crime") = Some(CrimeStore::new(seed));
+        core.refresh_land_values(seed).expect("neutral refresh");
+        assert_eq!(land_value_derived_signature(&core), baseline_state);
+        let state_json = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .as_ref()
+            .expect("store")
+            .to_json_pretty()
+            .expect("json");
+        assert_eq!(state_json, baseline_json);
+    }
+
+    #[test]
+    fn land_value_tracked_crime_drives_safety_penalty_and_cached_parity() {
+        let seed = 2026;
+        let core = land_value_crime_harness(seed);
+        let baseline_alpha =
+            land_value_cell_for_test(&core, seed as i64, 20.0, 20.0).expect("alpha");
+        let baseline_beta =
+            land_value_cell_for_test(&core, seed as i64, 500.0, 500.0).expect("beta");
+        let baseline_out = land_value_cell_for_test(&core, seed as i64, 400.0, 400.0).expect("out");
+
+        let alpha_state = CrimeState {
+            covered: true,
+            rate: 0.4,
+            safety: 0.5,
+            incidents: 11,
+        };
+        let beta_state = CrimeState {
+            covered: true,
+            rate: 0.1,
+            safety: 0.8,
+            incidents: 3,
+        };
+        let crime = crime_store_with(
+            seed,
+            &[
+                (1, alpha_state.rate, alpha_state.safety),
+                (2, beta_state.rate, beta_state.safety),
+            ],
+        );
+        *core.crime.lock().expect("crime") = Some(crime.clone());
+
+        let alpha_penalty = alpha_state.land_value_penalty();
+        let beta_penalty = beta_state.land_value_penalty();
+        assert!(alpha_penalty < 1.0 && beta_penalty < 1.0);
+
+        let alpha = land_value_cell_for_test(&core, seed as i64, 20.0, 20.0).expect("alpha cell");
+        assert!(alpha.crime_tracked);
+        assert_eq!(alpha.crime_land_value_penalty, alpha_penalty);
+        assert_eq!(crime_safety_source(alpha.crime_tracked), "tracked");
+        let alpha_input = report_signal(&alpha);
+        let baseline_alpha_input = report_signal(&baseline_alpha);
+        assert_eq!(alpha_input.crime_safety, alpha_state.safety as f32);
+        assert_ne!(alpha_input.crime_safety, baseline_alpha_input.crime_safety);
+        assert_eq!(
+            alpha_input.police_coverage, baseline_alpha_input.police_coverage,
+            "police_coverage input stays the coverage proxy"
+        );
+        let mut expected_alpha_input = *baseline_alpha_input;
+        expected_alpha_input.crime_safety = alpha_state.safety as f32;
+        let expected_alpha =
+            core_city::land_value_with_penalty(&expected_alpha_input, alpha_penalty);
+        assert_eq!(
+            alpha.score.expect("score").to_bits(),
+            expected_alpha.to_bits()
+        );
+        assert!(alpha.score.expect("score") < baseline_alpha.score.expect("score"));
+        assert!(
+            alpha.score.expect("score")
+                < core_city::land_value_with_penalty(&expected_alpha_input, 1.0)
+        );
+
+        // The other settlement uses its own tracked state.
+        let beta = land_value_cell_for_test(&core, seed as i64, 500.0, 500.0).expect("beta cell");
+        assert!(beta.crime_tracked);
+        assert_eq!(beta.crime_land_value_penalty, beta_penalty);
+        let beta_input = report_signal(&beta);
+        let baseline_beta_input = report_signal(&baseline_beta);
+        assert_eq!(beta_input.crime_safety, beta_state.safety as f32);
+        assert_eq!(
+            beta_input.police_coverage,
+            baseline_beta_input.police_coverage
+        );
+        let mut expected_beta_input = *baseline_beta_input;
+        expected_beta_input.crime_safety = beta_state.safety as f32;
+        assert_eq!(
+            beta.score.expect("score").to_bits(),
+            core_city::land_value_with_penalty(&expected_beta_input, beta_penalty).to_bits()
+        );
+
+        // Outside both settlements the police-coverage fallback is exact.
+        let outside = land_value_cell_for_test(&core, seed as i64, 400.0, 400.0).expect("outside");
+        assert_eq!(outside, baseline_out);
+        assert!(!outside.crime_tracked);
+        assert_eq!(outside.crime_land_value_penalty, 1.0);
+        assert_eq!(
+            crime_safety_source(outside.crime_tracked),
+            "police_coverage"
+        );
+        assert_eq!(
+            report_signal(&outside).crime_safety,
+            report_signal(&outside).police_coverage
+        );
+
+        // Refresh via the bridge cache, then verify cached rows and rents match
+        // the live per-cell query at every completed placement centre.
+        core.refresh_land_values(seed).expect("tracked refresh");
+        let store = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .clone()
+            .expect("store");
+        let penalties = land_value_penalties_for_test(&core);
+        assert_eq!(penalties.get(&1).copied(), Some(alpha_penalty));
+        assert_eq!(penalties.get(&2).copied(), Some(alpha_penalty));
+        assert_eq!(penalties.get(&3).copied(), Some(alpha_penalty));
+        assert_eq!(penalties.get(&4).copied(), Some(beta_penalty));
+        let derived = land_value_derived_rows(&store, &penalties);
+        let rows: BTreeMap<u64, DerivedLandValueRow> =
+            derived.iter().map(|row| (row.placement_id, *row)).collect();
+        let (derived_total, derived_rent) = land_value_totals_from_rows(&derived);
+        let state = land_value_derived_signature(&core);
+        assert!(state.0 && state.1 == 4);
+        assert!((state.2 - derived_total).abs() < 1e-9);
+        assert!((state.3 - derived_rent).abs() < 1e-9);
+        assert_eq!(state.4, format!("{:016x}", store.checksum()));
+        let placements: Vec<(u64, f64, f64, f32, RentKind)> = {
+            let world = core.world.lock().expect("world");
+            world
+                .as_ref()
+                .expect("world")
+                .placements
+                .iter()
+                .map(|placement| {
+                    (
+                        placement.id,
+                        f64::from(placement.center[0]),
+                        f64::from(placement.center[2]),
+                        placement_area_m2(placement),
+                        placement_rent_kind(placement),
+                    )
+                })
+                .collect()
+        };
+        let mut values_sum = 0.0;
+        let mut rents_sum = 0.0;
+        for &(id, x, z, area, kind) in &placements {
+            let report = land_value_cell_for_test(&core, seed as i64, x, z).expect("center report");
+            assert_eq!(report.placement_id, Some(id));
+            let row = rows.get(&id).expect("cached row");
+            assert_eq!(
+                row.value.to_bits(),
+                report.score.expect("score").to_bits(),
+                "cached value parity for {id}"
+            );
+            let derived_rent = core_city::monthly_rent(area, row.value, kind);
+            assert_eq!(row.rent.to_bits(), derived_rent.to_bits());
+            assert_eq!(row.input, *report_signal(&report));
+            let expected_safety = if id == 4 {
+                beta_state.safety as f32
+            } else {
+                alpha_state.safety as f32
+            };
+            assert_eq!(row.input.crime_safety, expected_safety);
+            assert_eq!(row.input.crime_safety, report_signal(&report).crime_safety);
+            values_sum += f64::from(row.value);
+            rents_sum += row.rent;
+            let entry = store.entry(id).expect("entry");
+            let tracked_penalty = if id == 4 { beta_penalty } else { alpha_penalty };
+            assert!(
+                row.value < entry.value,
+                "derived cached value applies the penalty for {id}"
+            );
+            assert_eq!(
+                row.value.to_bits(),
+                store
+                    .penalized_value_at(id, tracked_penalty)
+                    .expect("derived value")
+                    .to_bits()
+            );
+        }
+        assert!((derived_total - values_sum).abs() < 1e-9);
+        assert!((derived_rent - rents_sum).abs() < 1e-9);
+
+        // Save schema remains v1 with the exact legacy entry keys and the
+        // combined save round-trips to the same derived state/cell parity.
+        let raw_store: serde_json::Value =
+            serde_json::from_str(&store.to_json_pretty().expect("json")).expect("value");
+        let mut keys: Vec<&str> = raw_store["entries"][0]
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec!["area_m2", "input", "kind", "placement_id", "rent", "value"]
+        );
+        assert!(!store.to_json_pretty().expect("json").contains("penalty"));
+        let saved = attach_optional_land_values("{}", Some(&store), seed).expect("land save");
+        let saved = attach_crime(&saved, &crime).expect("crime save");
+        let loaded_store = land_values_from_world_json(&saved, seed)
+            .expect("land load")
+            .expect("land present");
+        let loaded_crime = crime_from_world_json(&saved)
+            .expect("crime load")
+            .expect("crime present");
+        assert_eq!(loaded_store, store);
+        assert_eq!(loaded_crime, crime);
+        let reloaded_core = land_value_crime_harness(seed);
+        *reloaded_core.land_values.lock().expect("land values") = Some(loaded_store);
+        *reloaded_core.crime.lock().expect("crime") = Some(loaded_crime);
+        assert_eq!(land_value_derived_signature(&reloaded_core), state);
+        for &(_, x, z, _, _) in &placements {
+            let original =
+                land_value_cell_for_test(&core, seed as i64, x, z).expect("original cell");
+            let reloaded =
+                land_value_cell_for_test(&reloaded_core, seed as i64, x, z).expect("reloaded cell");
+            assert_eq!(reloaded, original);
+        }
+
+        // `advance` refreshes the core cache without dropping the derived
+        // policy: rows/totals keep the penalized values, and the base entry
+        // still carries the actual tracked safety input.
+        let advance_before = land_value_derived_signature(&core);
+        {
+            let mut guard = core.land_values.lock().expect("land values");
+            guard.as_mut().expect("store").advance(30.0);
+        }
+        let advance_after = land_value_derived_signature(&core);
+        assert_eq!(advance_after.5, advance_before.5);
+        assert_eq!(advance_after.2, advance_before.2);
+        assert_eq!(advance_after.3, advance_before.3);
+
+        // Read-only queries keep every store checksum stable while the same
+        // tracked inputs/penalties remain readable.
+        let before_queries = land_value_crime_snapshot(&core);
+        *core.world_content_read_only.lock().expect("read only") = true;
+        let frozen = land_value_derived_signature(&core);
+        let frozen_cell =
+            land_value_cell_for_test(&core, seed as i64, 20.0, 20.0).expect("frozen cell");
+        assert!(frozen.0);
+        assert!(frozen_cell.crime_tracked);
+        assert_eq!(frozen.5, advance_after.5);
+        assert_eq!(land_value_crime_snapshot(&core), before_queries);
+        *core.world_content_read_only.lock().expect("read only") = false;
+
+        // The tick refresh path (`refresh_land_values` + derived state) after
+        // clearing the optional cache reproduces the same rows/totals.
+        *core.land_values.lock().expect("land values") = None;
+        core.refresh_land_values(seed).expect("tick refresh");
+        let ticked = land_value_derived_signature(&core);
+        assert!(ticked.0);
+        assert_eq!(ticked.2, advance_after.2);
+        assert_eq!(ticked.3, advance_after.3);
+        assert_eq!(ticked.5.len(), advance_after.5.len());
+        let ticked_rows: BTreeMap<u64, &CachedLandValueRow> =
+            ticked.5.iter().map(|row| (row.0, row)).collect();
+        for row in &advance_after.5 {
+            let ticked_row = ticked_rows.get(&row.0).expect("ticked row");
+            assert_eq!(ticked_row.1, row.1);
+            assert_eq!(ticked_row.2, row.2);
+            assert_eq!(ticked_row.3, row.3);
+            assert_eq!(ticked_row.4, row.4);
+        }
+    }
+
+    #[test]
+    fn land_value_crime_mismatched_stores_reject_without_mutation() {
+        let seed = 2026;
+        let core = land_value_crime_harness(seed);
+        *core.crime.lock().expect("crime") = Some(crime_store_with(seed, &[(1, 0.4, 0.5)]));
+        core.refresh_land_values(seed).expect("refresh");
+
+        let original_store_checksum = core
+            .land_values
+            .lock()
+            .expect("land values")
+            .as_ref()
+            .map_or(0, LandValueStore::checksum);
+        *core.crime.lock().expect("crime") = Some(crime_store_with(seed + 1, &[(1, 0.4, 0.5)]));
+        let crime_before = land_value_crime_snapshot(&core);
+        let crime_mismatch = land_value_cell_for_test(&core, seed as i64, 20.0, 20.0);
+        assert_eq!(crime_mismatch.expect_err("crime mismatch"), "seed_mismatch");
+        assert_eq!(
+            core.refresh_land_values(seed)
+                .expect_err("refresh mismatch")
+                .0,
+            "seed_mismatch"
+        );
+        assert_eq!(land_value_crime_snapshot(&core), crime_before);
+        // Cached state ignores the foreign store (neutral penalty fallback)
+        // and mutates nothing.
+        let fallback_state = land_value_derived_signature(&core);
+        assert!(fallback_state.0);
+        for row in &fallback_state.5 {
+            let base = core
+                .land_values
+                .lock()
+                .expect("land values")
+                .as_ref()
+                .and_then(|store| store.value_at(row.0))
+                .expect("base");
+            assert_eq!(row.1, f64::from(base));
+        }
+        assert_eq!(
+            core.land_values
+                .lock()
+                .expect("land values")
+                .as_ref()
+                .map_or(0, LandValueStore::checksum),
+            original_store_checksum
+        );
+        assert_eq!(land_value_crime_snapshot(&core), crime_before);
+
+        // A foreign settlement store is rejected explicitly as well.
+        *core.crime.lock().expect("crime") = Some(crime_store_with(seed, &[(1, 0.4, 0.5)]));
+        let mut settlements = SettlementStore::new(seed + 1);
+        settlements
+            .found(&SettlementRequest {
+                name: "Foreign".to_string(),
+                owner: "player".to_string(),
+                center: [20, 20],
+                radius_m: 200,
+            })
+            .expect("foreign settlement");
+        *core.settlements.lock().expect("settlements") = Some(settlements);
+        let settlement_before = land_value_crime_snapshot(&core);
+        let settlement_mismatch = land_value_cell_for_test(&core, seed as i64, 20.0, 20.0);
+        assert_eq!(
+            settlement_mismatch.expect_err("settlement mismatch"),
+            "seed_mismatch"
+        );
+        assert_eq!(
+            core.refresh_land_values(seed)
+                .expect_err("refresh settlement mismatch")
+                .0,
+            "seed_mismatch"
+        );
+        assert_eq!(land_value_crime_snapshot(&core), settlement_before);
     }
 
     #[test]

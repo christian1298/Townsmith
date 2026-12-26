@@ -319,6 +319,10 @@ func _run() -> void:
 	_world.campaign_toast.visible = false
 	_world.campaign_toast_remaining = 0.0
 	_world.land_value_refresh_accum = 0.0
+	# Pause the simulation clock for this UI refresh check so no crime state is
+	# lazily advanced while the fixture removes services (the tracked-crime
+	# contract below drives the real bridge/crime store explicitly).
+	_world.time_paused = true
 	_world._process(0.5)
 	_check(is_equal_approx(_world.land_value_refresh_accum, 0.5), "refresh.accumulates")
 	_world.core.zone_erase(SEED, _park_cells())
@@ -349,6 +353,7 @@ func _run() -> void:
 	_world._process(1.01)
 	_check(not _world.campaign_toast.visible, "toast.dedupe")
 	_check(str(_row_named(panel, GOOD_NAME).get("band", "")) == "fair", "toast.still_fair")
+	_world.time_paused = false
 
 	# 11. Photo mode hides the panel and refuses opening while active.
 	_key(KEY_ESCAPE)
@@ -358,8 +363,387 @@ func _run() -> void:
 	_check(not _world._open_land_value_panel(), "photo.refuses_open")
 	_check(_world._exit_photo_mode(), "photo.exit")
 	_check(panel.visible, "photo.restored")
+
+	# 12. Tracked per-settlement crime safety and land-value penalty policy.
+	if not _check(_tracked_crime_contract(), "crime.contract"):
+		_world.queue_free()
+		_report()
+		return
 	_world.queue_free()
 	_report()
+
+
+func _tracked_crime_contract() -> bool:
+	var core = _world.core
+	var good_work_a_id: int = _good_work_a_id()
+	var good_work_b_id: int = _good_work_b_id()
+	if not _check(good_work_a_id >= 0 and good_work_b_id >= 0, "crime.work_ids"):
+		return false
+	if not _check(
+		bool(core.service_add_site(SEED, good_work_a_id, "school").get("ok", false)),
+		"crime.school"
+	):
+		return false
+	if not _check(
+		bool(core.service_add_site(SEED, good_work_b_id, "police").get("ok", false)),
+		"crime.police"
+	):
+		return false
+	core.services_refresh(SEED)
+	var untracked: Dictionary = core.crime_state()
+	_check(not bool(untracked.get("open", true)), "crime.untracked_open")
+	_check(not bool(untracked.get("covered", true)), "crime.untracked_covered")
+	_check(
+		is_equal_approx(float(untracked.get("land_value_penalty", 0.0)), 1.0),
+		"crime.untracked_penalty"
+	)
+	var baseline: Dictionary = core.land_value_tick(SEED)
+	if not _check(
+		bool(baseline.get("ok", false)) and bool(baseline.get("open", false)),
+		"crime.baseline_tick"
+	):
+		return false
+	var good_home_id := _placement_id_at(GOOD_HOME)
+	var bad_home_id := _placement_id_at(BAD_HOME)
+	var good_center := _placement_center(good_home_id)
+	var bad_center := _placement_center(bad_home_id)
+	if not _check(
+		good_home_id >= 0 and bad_home_id >= 0
+			and is_finite(good_center.x) and is_finite(good_center.y)
+			and is_finite(bad_center.x) and is_finite(bad_center.y),
+		"crime.placement_centers"
+	):
+		return false
+	var baseline_row := _land_value_row(baseline, good_home_id)
+	var baseline_work_row := _land_value_row(baseline, good_work_a_id)
+	if not _check(
+		not baseline_row.is_empty() and not baseline_work_row.is_empty(),
+		"crime.baseline_rows"
+	):
+		return false
+	var good_cx := roundf(good_center.x)
+	var good_cz := roundf(good_center.y)
+	var baseline_cell: Dictionary = core.land_value_cell(SEED, good_cx, good_cz)
+	if not _check(
+		bool(baseline_cell.get("ok", false))
+			and bool(baseline_cell.get("available", false)),
+		"crime.baseline_cell"
+	):
+		return false
+	var baseline_signals: Dictionary = baseline_cell.get("signals", {})
+	_check(not bool(baseline_cell.get("crime_tracked", true)), "crime.baseline_not_tracked")
+	_check(
+		str(baseline_cell.get("crime_safety_source", "")) == "police_coverage",
+		"crime.baseline_source"
+	)
+	_check(
+		is_equal_approx(float(baseline_cell.get("crime_land_value_penalty", 0.0)), 1.0),
+		"crime.baseline_penalty"
+	)
+	var baseline_coverage := float(baseline_signals.get("police_coverage", 0.0))
+	_check(baseline_coverage > 0.0, "crime.baseline_coverage")
+	_check(
+		float(baseline_signals.get("crime_safety", -1.0)) == baseline_coverage,
+		"crime.baseline_proxy"
+	)
+
+	for _day in 30:
+		core.crime_tick(SEED)
+	var crime: Dictionary = core.crime_state()
+	if not _check(
+		bool(crime.get("open", false)) and bool(crime.get("covered", false)),
+		"crime.tracked_open"
+	):
+		return false
+	var rate := float(crime.get("rate", 0.0))
+	var safety := float(crime.get("safety", 1.0))
+	var penalty := float(crime.get("land_value_penalty", 1.0))
+	_check(rate > 0.0 and rate <= 1.0, "crime.rate")
+	_check(safety >= 0.0 and safety < 1.0, "crime.safety")
+	_check(penalty > 0.0 and penalty < 1.0, "crime.penalty")
+	var breakdown: Dictionary = core.crime_settlements_state(SEED)
+	var good_breakdown := {}
+	for row in breakdown.get("settlements", []):
+		if row is Dictionary and str((row as Dictionary).get("name", "")) == GOOD_NAME:
+			good_breakdown = row
+			break
+	if not _check(not good_breakdown.is_empty(), "crime.breakdown_row"):
+		return false
+	_check(str(good_breakdown.get("status", "")) == "tracked", "crime.breakdown_tracked")
+	_check(
+		is_equal_approx(float(good_breakdown.get("crime_safety", -1.0)), safety),
+		"crime.breakdown_safety"
+	)
+	_check(
+		is_equal_approx(
+			float(good_breakdown.get("crime_land_value_penalty", -1.0)), penalty
+		),
+		"crime.breakdown_penalty"
+	)
+
+	# Read-only state and cell queries never tick, mutate, or open a cache.
+	var before_readonly := _land_value_crime_checksums()
+	for _index in 4:
+		var readonly_state: Dictionary = core.land_value_state()
+		var readonly_cell: Dictionary = core.land_value_cell(SEED, good_cx, good_cz)
+		_check(
+			bool(readonly_state.get("open", false))
+				and bool(readonly_cell.get("available", false)),
+			"crime.readonly_available"
+		)
+	_check(_land_value_crime_checksums() == before_readonly, "crime.readonly_checksums")
+
+	# Refresh through tick so cached rows use the tracked safety and penalty.
+	var tracked: Dictionary = core.land_value_tick(SEED)
+	if not _check(
+		bool(tracked.get("ok", false)) and bool(tracked.get("open", false)),
+		"crime.tracked_tick"
+	):
+		return false
+	var tracked_row := _land_value_row(tracked, good_home_id)
+	var tracked_work_row := _land_value_row(tracked, good_work_a_id)
+	if not _check(
+		not tracked_row.is_empty() and not tracked_work_row.is_empty(),
+		"crime.tracked_rows"
+	):
+		return false
+	var tracked_value := float(tracked_row.get("value", -1.0))
+	var baseline_value := float(baseline_row.get("value", -2.0))
+	_check(tracked_value < baseline_value, "crime.value_lowered")
+	var tracked_signals: Dictionary = tracked_row.get("signals", {})
+	_check(
+		absf(float(tracked_signals.get("crime_safety", -1.0)) - safety) < 0.000001,
+		"crime.cached_safety"
+	)
+	_check(
+		absf(
+			float(tracked_signals.get("crime_safety", -1.0))
+				- float(tracked_signals.get("police_coverage", -2.0))
+		) > 0.0001,
+		"crime.cached_safety_not_proxy"
+	)
+	_check(
+		float(tracked_signals.get("police_coverage", -1.0)) == baseline_coverage,
+		"crime.cached_police_kept"
+	)
+	var expected_score := clampf(_score_from_signals(tracked_signals) * penalty, 0.0, 3.0)
+	_check(absf(tracked_value - expected_score) < 0.001, "crime.policy_multiplier")
+	_check(
+		float(tracked_work_row.get("value", -1.0))
+			== float(baseline_work_row.get("value", -2.0)),
+		"crime.untracked_row_unchanged"
+	)
+	var work_signals: Dictionary = tracked_work_row.get("signals", {})
+	_check(
+		float(work_signals.get("crime_safety", -1.0))
+			== float(work_signals.get("police_coverage", -2.0)),
+		"crime.untracked_proxy"
+	)
+
+	# Cached row and per-cell query parity at the placement centre.
+	var tracked_cell: Dictionary = core.land_value_cell(SEED, good_cx, good_cz)
+	if not _check(
+		bool(tracked_cell.get("ok", false))
+			and bool(tracked_cell.get("available", false)),
+		"crime.cell_available"
+	):
+		return false
+	_check(bool(tracked_cell.get("crime_tracked", false)), "crime.cell_tracked")
+	_check(
+		str(tracked_cell.get("crime_safety_source", "")) == "tracked",
+		"crime.cell_source"
+	)
+	_check(
+		is_equal_approx(
+			float(tracked_cell.get("crime_land_value_penalty", 0.0)), penalty
+		),
+		"crime.cell_penalty"
+	)
+	_check(int(tracked_cell.get("placement_id", -1)) == good_home_id, "crime.cell_placement")
+	_check(
+		float(tracked_cell.get("score", -1.0)) == tracked_value,
+		"crime.cell_score_parity"
+	)
+	_check(
+		float(tracked_cell.get("score", -1.0))
+			< float(baseline_cell.get("score", 10.0)),
+		"crime.cell_lowered"
+	)
+	var cell_signals: Dictionary = tracked_cell.get("signals", {})
+	_check(
+		absf(float(cell_signals.get("crime_safety", -1.0)) - safety) < 0.000001,
+		"crime.cell_safety"
+	)
+	_check(
+		is_equal_approx(
+			float(tracked_cell.get("rent_residential_per_m2_month", 0.0)),
+			tracked_value * 12.0
+		)
+			and is_equal_approx(
+				float(tracked_cell.get("rent_business_per_m2_month", 0.0)),
+				tracked_value * 20.0
+			),
+		"crime.cell_rent_parity"
+	)
+
+	# Another settlement / outside settlement keeps the police fallback.
+	var bad_cell: Dictionary = core.land_value_cell(
+		SEED, roundf(bad_center.x), roundf(bad_center.y)
+	)
+	_check(
+		bool(bad_cell.get("available", false))
+			and not bool(bad_cell.get("crime_tracked", true))
+			and str(bad_cell.get("crime_safety_source", "")) == "police_coverage"
+			and is_equal_approx(
+				float(bad_cell.get("crime_land_value_penalty", 0.0)), 1.0
+			),
+		"crime.other_settlement_fallback"
+	)
+	var bad_signals: Dictionary = bad_cell.get("signals", {})
+	_check(
+		float(bad_signals.get("crime_safety", -1.0))
+			== float(bad_signals.get("police_coverage", -2.0)),
+		"crime.other_settlement_proxy"
+	)
+
+	# The real Ctrl+V panel displays the tracked derived row and signal.
+	var lv_panel = _world.land_value_panel
+	if not _check(lv_panel != null, "crime.panel_available"):
+		return false
+	_key(KEY_V, true)
+	_check(lv_panel.is_open(), "crime.panel_open")
+	var displayed := _row_named(lv_panel, GOOD_NAME)
+	_check(
+		not displayed.is_empty()
+			and absf(float(displayed.get("average", -1.0)) - tracked_value) < 0.0001,
+		"crime.panel_value"
+	)
+	var displayed_signals: Dictionary = displayed.get("signals", {})
+	_check(
+		absf(float(displayed_signals.get("crime_safety", -1.0)) - safety) < 0.000001,
+		"crime.panel_safety"
+	)
+	_check(
+		str(displayed.get("drivers", [])).contains("crime_safety"),
+		"crime.panel_driver"
+	)
+	_check(str(displayed.get("text", "")).contains("Crime safety"), "crime.panel_text")
+	_key(KEY_ESCAPE)
+	_check(not lv_panel.is_open(), "crime.panel_closed")
+
+	# Save/load preserves the derived value/rent and crime state without
+	# changing the save schema or bytes during read-only queries.
+	var saved_checksum := str(tracked.get("checksum", ""))
+	var saved_rent_total := float(tracked.get("rent_total", 0.0))
+	var saved_crime_checksum := str(crime.get("checksum", ""))
+	if not _check(_world._save_world(false), "crime.save"):
+		return false
+	var save_text := FileAccess.get_file_as_string(_world.save_path)
+	_check(
+		save_text.contains("\"land_values\"") and save_text.contains("\"crime\""),
+		"crime.save_keys"
+	)
+	var text_before_queries := save_text
+	for _index in 3:
+		var state_after: Dictionary = core.land_value_state()
+		var cell_after: Dictionary = core.land_value_cell(SEED, good_cx, good_cz)
+		_check(
+			bool(state_after.get("ok", false)) and bool(cell_after.get("ok", false)),
+			"crime.readonly_after_save"
+		)
+	_check(
+		FileAccess.get_file_as_string(_world.save_path) == text_before_queries,
+		"crime.save_bytes_unchanged"
+	)
+	_check(
+		bool(core.service_remove_site(SEED, good_work_b_id).get("ok", false)),
+		"crime.mutate_remove_police"
+	)
+	if not _check(_world._load_world(), "crime.load"):
+		return false
+	_world._update_hud()
+	var loaded_state: Dictionary = core.land_value_state()
+	var loaded_crime: Dictionary = core.crime_state()
+	var loaded_row := _land_value_row(loaded_state, good_home_id)
+	if not _check(not loaded_row.is_empty(), "crime.loaded_row"):
+		return false
+	_check(str(loaded_state.get("checksum", "")) == saved_checksum, "crime.loaded_checksum")
+	_check(
+		absf(float(loaded_state.get("rent_total", 0.0)) - saved_rent_total) < 0.0001,
+		"crime.loaded_rent_total"
+	)
+	_check(
+		absf(float(loaded_row.get("value", -1.0)) - tracked_value) < 0.000001,
+		"crime.loaded_value"
+	)
+	_check(
+		str(loaded_crime.get("checksum", "")) == saved_crime_checksum,
+		"crime.loaded_crime_checksum"
+	)
+	var loaded_cell: Dictionary = core.land_value_cell(SEED, good_cx, good_cz)
+	_check(
+		bool(loaded_cell.get("crime_tracked", false))
+			and absf(float(loaded_cell.get("score", -1.0)) - tracked_value) < 0.000001
+			and is_equal_approx(
+				float(loaded_cell.get("crime_land_value_penalty", 0.0)), penalty
+			),
+		"crime.loaded_cell_parity"
+	)
+	return true
+
+
+func _placement_center(placement_id: int) -> Vector2:
+	var state: Dictionary = _world.core.world_placements()
+	for item in state.get("placements", []):
+		if not (item is Dictionary):
+			continue
+		if int((item as Dictionary).get("id", -1)) != placement_id:
+			continue
+		var center = (item as Dictionary).get("center", PackedFloat32Array())
+		if center is PackedFloat32Array and (center as PackedFloat32Array).size() >= 3:
+			return Vector2(float(center[0]), float(center[2]))
+	return Vector2(NAN, NAN)
+
+
+func _land_value_row(state: Dictionary, placement_id: int) -> Dictionary:
+	for item in state.get("placements", []):
+		if item is Dictionary \
+				and int((item as Dictionary).get("placement_id", -1)) == placement_id:
+			return item
+	return {}
+
+
+func _score_from_signals(signals: Dictionary) -> float:
+	var raw := 1.0 \
+		+ 0.25 * clampf(float(signals.get("school_coverage", 0.0)), 0.0, 1.0) \
+		+ 0.25 * clampf(float(signals.get("clinic_coverage", 0.0)), 0.0, 1.0) \
+		+ 0.20 * clampf(float(signals.get("fire_coverage", 0.0)), 0.0, 1.0) \
+		+ 0.20 * clampf(float(signals.get("police_coverage", 0.0)), 0.0, 1.0) \
+		+ 0.20 * clampf(float(signals.get("water_coverage", 0.0)), 0.0, 1.0) \
+		+ 0.20 * clampf(float(signals.get("power_coverage", 0.0)), 0.0, 1.0) \
+		+ 0.30 * clampf(float(signals.get("park_share", 0.0)), 0.0, 1.0) \
+		+ 0.40 * clampf(float(signals.get("crime_safety", 0.0)), 0.0, 1.0) \
+		- 0.60 * clampf(float(signals.get("industry_proximity", 0.0)), 0.0, 1.0) \
+		- 0.40 * clampf(float(signals.get("road_noise", 0.0)), 0.0, 1.0) \
+		- 0.50 * (1.0 - clampf(float(signals.get("condition", 0.0)), 0.0, 1.0))
+	return clampf(raw, 0.0, 3.0)
+
+
+func _land_value_crime_checksums() -> Dictionary:
+	var land_value: Dictionary = _world.core.land_value_state()
+	var crime: Dictionary = _world.core.crime_state()
+	return {
+		"placements": str(_world.core.world_placement_checksum()),
+		"construction": str(_world.core.construction_checksum()),
+		"economy": str(_world.core.economy_checksum()),
+		"population": str(_world.core.population_checksum()),
+		"services": str(_world.core.services_checksum()),
+		"utilities": str(_world.core.utilities_checksum()),
+		"settlements": str(_world.core.settlement_checksum()),
+		"zones": str(_world.core.zone_state(SEED).get("checksum", "")),
+		"crime": str(crime.get("checksum", "")),
+		"land_value": str(land_value.get("checksum", "")),
+	}
 
 
 func _is_hex16(text: String) -> bool:

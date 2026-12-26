@@ -7,6 +7,16 @@
 //! lower it. Every input is normalized to `0.0..=1.0`, so malformed values can
 //! never push the score outside its bounds.
 //!
+//! The city formula is followed by one optional final policy multiplier:
+//! [`apply_land_value_penalty`] / [`land_value_with_penalty`] multiply the
+//! clamped core score by a finite factor clamped to `0.0..=1.0`, then clamp the
+//! product back into `0.0..=3.0`. A neutral penalty of `1.0` returns the core
+//! score unchanged. Tracked per-settlement crime states feed this policy
+//! through `CrimeState::land_value_penalty()`; a settlement without a tracked
+//! crime state stays neutral. The bridge derives the penalty from the live
+//! optional crime store, so the land-value save schema stays v1 and entries
+//! without a tracked crime state remain byte-identical.
+//!
 //! [`monthly_rent`] converts an area, a land value, and a [`RentKind`] into a
 //! monthly rent. Business rent per square metre is higher than residential
 //! rent, and both scale linearly with area and land value.
@@ -14,7 +24,11 @@
 //! [`LandValueStore`] is an optional per-placement cache of the last computed
 //! value and rent. It is seed-bound and advances deterministically; like
 //! [`ZoneStore`](crate::zone::ZoneStore), an empty store adds nothing to a
-//! world save, so saves without cached land values stay byte-identical.
+//! world save, so saves without cached land values stay byte-identical. A final
+//! penalty is an external derived overlay ([`LandValueStore::penalized_value_at`]
+//! and [`LandValueStore::penalized_rent_at`]): [`LandValueStore::advance`]
+//! refreshes the stored core assessment from its cached inputs (including any
+//! tracked `crime_safety` input) and never drops the derived penalty.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -244,6 +258,44 @@ pub fn land_value(input: &LandValueInput) -> f32 {
         return NEUTRAL_LAND_VALUE;
     }
     raw.clamp(MIN_LAND_VALUE, MAX_LAND_VALUE)
+}
+
+/// Clamp a land-value penalty multiplier into `0.0..=1.0`.
+///
+/// A non-finite penalty reads as the neutral `1.0`, so a corrupt or missing
+/// policy source never lowers or boosts a score.
+fn normalize_land_value_penalty(penalty: f64) -> f64 {
+    if penalty.is_finite() {
+        penalty.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Apply a final policy multiplier to a base land-value score.
+///
+/// The base value is clamped through [`clamp_land_value`]; non-finite penalties
+/// read as neutral `1.0`, finite penalties are clamped to `0.0..=1.0`, and the
+/// product is clamped back into `0.0..=3.0`. A neutral penalty returns the
+/// clamped base score exactly, so existing no-policy values keep their bits.
+#[must_use]
+pub fn apply_land_value_penalty(value: f32, penalty: f64) -> f32 {
+    let base = clamp_land_value(value);
+    let penalty = normalize_land_value_penalty(penalty);
+    if penalty == 1.0 {
+        return base;
+    }
+    let factor = penalty as f32;
+    if factor == 1.0 {
+        return base;
+    }
+    clamp_land_value(base * factor)
+}
+
+/// Core land-value score with the final policy multiplier applied.
+#[must_use]
+pub fn land_value_with_penalty(input: &LandValueInput, penalty: f64) -> f32 {
+    apply_land_value_penalty(land_value(input), penalty)
 }
 
 /// Rent use class.
@@ -478,6 +530,38 @@ impl LandValueStore {
         self.entries.get(&placement_id).map(|entry| entry.rent)
     }
 
+    /// Derived land value for one cached placement after a final policy
+    /// multiplier.
+    ///
+    /// This is an additive read-only derivation: the stored entry and save
+    /// schema are untouched. A neutral penalty returns the stored value
+    /// exactly; non-finite penalties read as `1.0` and finite penalties are
+    /// clamped through [`apply_land_value_penalty`].
+    #[must_use]
+    pub fn penalized_value_at(&self, placement_id: u64, penalty: f64) -> Option<f32> {
+        self.entries.get(&placement_id).map(|entry| {
+            if normalize_land_value_penalty(penalty) == 1.0 {
+                entry.value
+            } else {
+                apply_land_value_penalty(entry.value, penalty)
+            }
+        })
+    }
+
+    /// Derived monthly rent for one cached placement after a final policy
+    /// multiplier, using the shared [`monthly_rent`] rate table.
+    #[must_use]
+    pub fn penalized_rent_at(&self, placement_id: u64, penalty: f64) -> Option<f64> {
+        self.entries.get(&placement_id).map(|entry| {
+            if normalize_land_value_penalty(penalty) == 1.0 {
+                entry.rent
+            } else {
+                let value = apply_land_value_penalty(entry.value, penalty);
+                monthly_rent(entry.area_m2, value, entry.kind)
+            }
+        })
+    }
+
     /// Iterate cached entries in placement-id order.
     pub fn iter(&self) -> impl Iterator<Item = (u64, &LandValueEntry)> {
         self.entries.iter().map(|(&id, entry)| (id, entry))
@@ -551,6 +635,12 @@ impl LandValueStore {
     /// [`MAX_ADVANCE_DAYS`] are capped. Entries are recomputed in placement-id
     /// order from their cached inputs, so two runs with the same seed and
     /// inputs produce identical values, rents, JSON, and checksums.
+    ///
+    /// A tracked `crime_safety` stored in `input` is preserved by the refresh.
+    /// Final policy penalties (for example a settlement's crime land-value
+    /// multiplier) are derived read-only through
+    /// [`Self::penalized_value_at`]/[`Self::penalized_rent_at`], so advancing
+    /// never silently drops or persists them.
     pub fn advance(&mut self, days: f64) {
         if !days.is_finite() || days <= 0.0 {
             return;
@@ -1199,5 +1289,90 @@ mod tests {
         }
         assert_eq!(RentKind::parse("commercial"), Some(RentKind::Business));
         assert_eq!(RentKind::parse("unknown"), None);
+    }
+
+    #[test]
+    fn penalty_is_a_final_clamped_multiplier() {
+        let mut input = sample_input();
+        input.crime_safety = 0.6;
+        let base = land_value(&input);
+        assert_eq!(land_value(&input), base);
+        assert_eq!(apply_land_value_penalty(base, 1.0), base);
+        assert_eq!(land_value_with_penalty(&input, 1.0), base);
+        assert_eq!(
+            apply_land_value_penalty(base, f64::NAN),
+            base,
+            "non-finite penalty is neutral"
+        );
+        assert_eq!(apply_land_value_penalty(base, 2.0), base);
+        assert_eq!(apply_land_value_penalty(base, -1.0), 0.0);
+        let penalized = land_value_with_penalty(&input, 0.8);
+        assert!(penalized < base);
+        assert!((MIN_LAND_VALUE..=MAX_LAND_VALUE).contains(&penalized));
+        assert_eq!(
+            penalized.to_bits(),
+            apply_land_value_penalty(base, 0.8).to_bits()
+        );
+        assert_eq!(
+            apply_land_value_penalty(MAX_LAND_VALUE, 0.0),
+            MIN_LAND_VALUE
+        );
+    }
+
+    #[test]
+    fn store_penalty_derivation_is_additive_and_survives_advance() {
+        let mut store = store_with_placements();
+        let before_json = store.to_json_pretty().expect("json");
+        let entry = *store.entry(7).expect("entry");
+        assert_eq!(store.penalized_value_at(7, 1.0), Some(entry.value));
+        assert_eq!(store.penalized_rent_at(7, 1.0), Some(entry.rent));
+        assert_eq!(store.penalized_value_at(99, 0.5), None);
+        assert_eq!(store.penalized_rent_at(99, 0.5), None);
+
+        let derived_value = store.penalized_value_at(7, 0.8).expect("derived");
+        assert!(derived_value < entry.value);
+        assert_eq!(
+            derived_value.to_bits(),
+            apply_land_value_penalty(entry.value, 0.8).to_bits()
+        );
+        let derived_rent = store.penalized_rent_at(7, 0.8).expect("derived rent");
+        assert_eq!(
+            derived_rent.to_bits(),
+            monthly_rent(entry.area_m2, derived_value, entry.kind).to_bits()
+        );
+        assert!(derived_rent < entry.rent, "penalty lowers monthly rent too");
+
+        // Neutral derivation is a no-op: no stored field or save byte changes.
+        assert_eq!(store.to_json_pretty().expect("json"), before_json);
+        // Advancing refreshes from cached inputs (preserving tracked safety)
+        // while the external penalty remains derivable and unchanged.
+        store.advance(30.0);
+        let advanced = *store.entry(7).expect("entry");
+        assert_eq!(advanced.input, entry.input);
+        assert_eq!(advanced.value.to_bits(), entry.value.to_bits());
+        assert_eq!(advanced.rent.to_bits(), entry.rent.to_bits());
+        assert_eq!(
+            store
+                .penalized_value_at(7, 0.8)
+                .expect("derived after advance")
+                .to_bits(),
+            derived_value.to_bits()
+        );
+        assert_eq!(
+            store
+                .penalized_rent_at(7, 0.8)
+                .expect("derived rent after advance")
+                .to_bits(),
+            derived_rent.to_bits()
+        );
+
+        // Save schema v1 is untouched: a reload keeps the base entry and the
+        // same derived value/rent when the same policy is supplied.
+        let loaded =
+            LandValueStore::from_json(&store.to_json_pretty().expect("json")).expect("roundtrip");
+        assert_eq!(loaded, store);
+        assert_eq!(loaded.checksum(), store.checksum());
+        assert_eq!(loaded.penalized_value_at(7, 0.8), Some(derived_value));
+        assert_eq!(loaded.penalized_rent_at(7, 0.8), Some(derived_rent));
     }
 }

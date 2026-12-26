@@ -213,8 +213,9 @@ pub use journal::{
     MAX_JOURNAL_RESULT_CODE_BYTES, MAX_JOURNAL_TAG_BYTES,
 };
 pub use land_value::{
-    clamp_land_value, land_value, monthly_rent, LandValueEntry, LandValueError, LandValueInput,
-    LandValueStore, RentKind, BUSINESS_RENT_PER_M2_MONTH, LAND_VALUE_FORMAT_VERSION,
+    apply_land_value_penalty, clamp_land_value, land_value, land_value_with_penalty, monthly_rent,
+    LandValueEntry, LandValueError, LandValueInput, LandValueStore, RentKind,
+    BUSINESS_RENT_PER_M2_MONTH, LAND_VALUE_FORMAT_VERSION,
     MAX_ADVANCE_DAYS as MAX_LAND_VALUE_ADVANCE_DAYS, MAX_AREA_M2, MAX_LAND_VALUE,
     MAX_LAND_VALUE_ENTRIES, MIN_LAND_VALUE, NEUTRAL_LAND_VALUE, RESIDENTIAL_RENT_PER_M2_MONTH,
 };
