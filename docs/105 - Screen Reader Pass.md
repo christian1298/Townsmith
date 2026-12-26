@@ -2,7 +2,7 @@
 title: Screen Reader Pass
 project: Townsmith
 status: active
-updated: 2026-12-25
+updated: 2026-12-26
 tags:
   - townsmith
   - accessibility
@@ -15,7 +15,7 @@ tags:
 > A manual procedure for checking real screen-reader output on the shipped M0 surfaces, plus the current inventory of what the headless a11y contracts already assert. The contracts prove names, descriptions, live modes, focus order, bounds, and pad reachability; they cannot prove what a platform screen reader actually speaks. This note complements [[102 - Settings and Accessibility]], not replaces it.
 
 > [!warning] Status: the recorded human pass is still pending
-> As of 2026-12-22 no recorded human screen-reader pass exists for the surfaces below. Every inventory row is **Pending**, and [[101 - Phase 8 Release Readiness]] still lists the recorded platform screen-reader pass as remaining (its Screen-reader contracts row is **Partial**). Automated markers are headless semantics, not a person listening. Mark a surface **Recorded** only after attaching the recording/log and the environment block from §6.
+> As of 2026-12-26 no recorded human screen-reader pass exists for the surfaces below. Every inventory row is **Pending**, and [[101 - Phase 8 Release Readiness]] still lists the recorded platform screen-reader pass as remaining (its Screen-reader contracts row is **Partial**). Automated markers are headless semantics, not a person listening. Mark a surface **Recorded** only after attaching the recording/log and the environment block from §6.
 
 ## 1. Setup
 
@@ -134,7 +134,7 @@ These contracts are cross-surface rather than one panel. They prove token contra
 |---|---|---|---|
 | Theme row (Dark / Light / High contrast) | The Settings **Theme** OptionButton (role option) is named from its row label (`Theme` / `Farbschema`) and described by `base.ui.menu.a11y.theme_hint` (81 EN / 88 DE characters, under the 160-character Settings clamp). Its three options are localized, including **High contrast**. The preview applies the root theme live through `UiTheme`; Cancel restores the opening mode, Reset returns Dark, and only Save persists `[accessibility] ui_theme`. | `UI_THEME status=ok checks=<n> tokens=1 chrome=1 deterministic=1 contrast=1 autoload=1 controls=1 overrides=1 light=1 high_contrast=1`<br>`LIGHT_MODE status=ok checks=<n> menu=1 settings=1 catalog=1 district=1 placement=1 campaign=1 switch=1 hc=1 contrast=1 restore=1`<br>`HUD_LIGHT status=ok checks=<n> hud=1 chips=1 time=1 minimap=1 toast=1 switch=1 hc=1 layout=1 contrast=1 readonly=1`<br>`PACK_THEME status=ok checks=<n> valid=1 merge=1 invalid=1 base=1 unload=1 deterministic=1`<br>`MENU_SETTINGS status=ok checks=<n> open=1 cancel=1 persist=1 disabled=1 focus=1 language=1 instant=1`<br>`SETTINGS_SEARCH status=ok checks=<n> label=1 desc=1 option=1 action=1 pending=1 nomatch=1 reopen=1 reset=1 clear=1 keys=1 focus=1 pad=1 save=1 cancel=1 i18n=1 layout=1 nowrite=1`<br>`SETTINGS_SEARCH_COVERAGE status=ok modeled=<n> findable=<n> panel=<n> entries=<n> en=1 de=1 nomatch=1 clear=1`<br>(`scripts/smoke_ui_theme.sh`, `scripts/smoke_light_mode.sh`, `scripts/smoke_hud_light.sh`, `scripts/smoke_pack_theme.sh`, `scripts/smoke_menu_settings.sh`, `scripts/smoke_settings_search.sh`) | Pending |
 | UI scale (including 200%) | The Settings **UI scale** OptionButton (role option) is named from its row label and described by `base.ui.menu.a11y.ui_scale_hint` (51 EN / 57 DE). Options are 100/125/150/200%; a stored value above 200 clamps to 200 on load, applying 200 sets the root `content_scale_factor` to 2.0, and Cancel restores the opening scale. | `MENU_UI_SCALE status=ok checks=<n> scale=1 cancel=1`<br>`LAYOUT_200 status=ok checks=<n> en=ok de=ok pseudo=ok scale=2.0`<br>`LAYOUT_200_WORLD status=ok checks=<n> hud=1 pause=1 dashboard=1 en=1 de=1 pseudo=1 readonly=1`<br>(`scripts/smoke_ui_scale.sh`, `scripts/smoke_layout_200.sh`) | Pending |
-| Focus-ring integrity | A structural audit, not speech: 44 scenes instantiated from the real scenes and scripts; every explicit focus neighbour resolves to a real focus stop; `focus_next`/`focus_previous` walk a closed ring; no focusable control is unreachable; every focus style is visible and clears 3:1 contrast in Dark/Light/High contrast; no focusable control sits behind an invisible/disabled container; standalone fixtures leak no nodes. The custom-drawn settlement screen asserts zero Godot focus stops honestly. | `FOCUS_AUDIT status=ok scenes=<n> controls=<n> rings=1 orphans=0`<br>`FOCUS_AUDIT_SMOKE status=ok`<br>(`scripts/smoke_focus_audit.sh`) | Pending |
+| Focus-ring integrity | A structural audit, not speech: 48 scenes (including the Wave 106 read-only content browser and multiplayer recipe / road-width / building-move panels) instantiated from the real scenes and scripts with 673 focusable controls; every explicit focus neighbour resolves to a real focus stop; `focus_next`/`focus_previous` walk a closed ring; no focusable control is unreachable; every focus style is visible and clears 3:1 contrast in Dark/Light/High contrast; no focusable control sits behind an invisible/disabled container; standalone fixtures leak no nodes. The custom-drawn settlement screen asserts zero Godot focus stops honestly. | `FOCUS_AUDIT status=ok scenes=48 controls=673 rings=1 orphans=0`<br>`FOCUS_AUDIT_SMOKE status=ok`<br>(`scripts/smoke_focus_audit.sh`) | Pending |
 | Truncated dashboard rows | Listed under §3.2: a clipped row gets the full text as a hover tooltip and a ≤240-character screen-reader description; a row that fits clears both. | `DASHBOARD_INDEX status=ok checks=<n> open=1 jump=1 wrap=1 missing=1 pad=1 tooltip=1 readonly=1 i18n=1`<br>(`scripts/smoke_dashboard_index.sh`) | Pending |
 
 ## 4. Semantics conventions
@@ -146,7 +146,7 @@ These contracts are cross-surface rather than one panel. They prove token contra
 - **Reduced motion.** UI reveals have no tween under Reduced motion and land in their final state with focus already set (`REDUCED_MOTION_UI ... pause=1 dialog=1 campaign=1 instant=1 focus=1`; `QUIT_CONFIRM ... instant=1`; `MENU_SETTINGS ... instant=1`). Bus line delete/duplicate contracts carry `motion=1`.
 - **Theme.** Three root token sets: Dark (default), Light, and High contrast (`UI_THEME ... light=1 high_contrast=1`). The Settings row previews live; the HUD and world re-resolve their semantic colours on the next refresh (`HUD_LIGHT ... hc=1`, `LIGHT_MODE ... hc=1`). A pack may override tokens only through a validated theme document (`PACK_THEME ... valid=1 merge=1 invalid=1`).
 - **Scale.** UI scale is a root `content_scale_factor` of 100/125/150/200%; the 200% option is a real setting value, not a test-only probe (`MENU_UI_SCALE ... scale=1`), and the layout smokes assert EN/DE/pseudo at 2.0 (`LAYOUT_200 ... scale=2.0`, `LAYOUT_200_WORLD ...`).
-- **Focus rings.** `FOCUS_AUDIT ... rings=1 orphans=0` is structural: it proves neighbour targets, a closed `focus_next`/`focus_previous` walk, visible 3:1 focus styles in all three theme modes, and leak-free standalone fixtures across 44 scenes, not a spoken label.
+- **Focus rings.** `FOCUS_AUDIT ... rings=1 orphans=0` is structural: it proves neighbour targets, a closed `focus_next`/`focus_previous` walk, visible 3:1 focus styles in all three theme modes, and leak-free standalone fixtures across 48 scenes (673 controls), not a spoken label. Wave 106 adds the read-only content browser and the three opt-in multiplayer debug panels (recipe, road-width, building move); each smoke also pins bounded accessibility names/descriptions, and the theme matrix now covers 30 surfaces (`THEME_MATRIX status=ok modes=3 surfaces=30 checks=212 contrast=1`) with 200% layout coverage of the four new panels (`LAYOUT_200_WAVE106 status=ok panels=4 checks=170 en=1 de=1 pseudo=1 focus=1 actions=1 overflow=0`) and RTL mirroring of the multiplayer panels (`RTL_MP_PANELS status=ok checks=4987 rtl=1 en=1 pad=1 layout=1 data=1 i18n=1`). These headless contracts remain **Pending** for the manual platform screen-reader pass; no human recording exists yet.
 - **Truncated text.** The pinned dashboard column exposes clipped row text twice: as the hover tooltip and as the screen-reader description, clipped to 240 characters (`godot/dashboard_index.gd:1235-1236`). Rows that fit carry neither, so manual passes should check short and long rows.
 - **Settings bounds.** The Settings overlay clamps names and descriptions to 160 characters (`godot/main_menu.gd:325`); panels that pin 120/240 do so through their own limits.
 
@@ -207,7 +207,9 @@ for s in \
   smoke_research_sort smoke_data_table_sort smoke_events_sort \
   smoke_notification_sort smoke_chat_panel smoke_server_status_panel \
   smoke_ui_theme smoke_light_mode smoke_hud_light smoke_ui_scale \
-  smoke_layout_200 smoke_focus_audit; do
+  smoke_layout_200 smoke_focus_audit smoke_theme_matrix \
+  smoke_content_browser smoke_mp_recipe smoke_road_width_ui \
+  smoke_mp_move_ui; do
   printf '== %s\n' "$s"
   "./scripts/$s.sh" || printf 'FAILED %s\n' "$s"
 done
