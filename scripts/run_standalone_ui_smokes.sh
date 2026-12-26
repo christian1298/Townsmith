@@ -129,6 +129,7 @@ SMOKES=(
   smoke_notification_filter
   smoke_notification_focus
   smoke_land_value_heatmap
+  smoke_land_value_inspector
   smoke_editor_recent_materials
   smoke_rtl_settlement_screen
   smoke_rtl_chat_panel
