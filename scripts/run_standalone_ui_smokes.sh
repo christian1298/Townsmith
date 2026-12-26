@@ -227,6 +227,7 @@ SMOKES=(
   smoke_photo_metadata_export
   smoke_photo_mode_export
   smoke_save_slots_export
+  smoke_save_pack_badge
   smoke_settings_export
   smoke_language_packs_export
   smoke_resource_packs_export

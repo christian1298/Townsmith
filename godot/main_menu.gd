@@ -1514,6 +1514,7 @@ func export_columns() -> Array:
 		_i18n.t("base.ui.menu.slots.export.column.corrupt"),
 		_i18n.t("base.ui.menu.slots.export.column.thumbnail"),
 		_i18n.t("base.ui.menu.slots.export.column.metadata"),
+		_i18n.t("base.ui.menu.slots.export.column.pack"),
 		_i18n.t("base.ui.menu.slots.export.column.missing"),
 	]
 
@@ -1667,11 +1668,19 @@ func _slot_export_row(entry: Dictionary) -> Array:
 				thumbnail_available = true
 	var thumbnail_text := _slot_export_yes_no(thumbnail_available)
 
+	var pack_id := SaveSlots.valid_content_pack_id(
+		_slot_export_text_value(entry, "content_pack_id"))
+	var pack_text := MISSING_FIELD
+	if pack_id.is_empty():
+		_slot_export_add_reason(reasons, "pack")
+	else:
+		pack_text = _slot_pack_badge_text(entry)
+
 	var metadata_available := (
 		not name_raw.is_empty() or not city_raw.is_empty()
 		or population_value != null or day_value != null
 		or age_ok or tier_value != null or buildings_value != null
-		or placements_value != null
+		or placements_value != null or not pack_id.is_empty()
 	)
 	var metadata_text: String = str(_i18n.t(
 		"base.ui.menu.slots.export.available" if metadata_available
@@ -1709,6 +1718,7 @@ func _slot_export_row(entry: Dictionary) -> Array:
 		corrupt_text,
 		thumbnail_text,
 		metadata_text,
+		pack_text,
 		missing_text,
 	]
 
@@ -2081,6 +2091,14 @@ func _slot_states() -> Array:
 		state["city_tier"] = int(info.get("city_tier", -1))
 		state["completed_buildings"] = int(info.get("completed_buildings", -1))
 		state["placement_count"] = int(info.get("placement_count", -1))
+		# Content-pack badge is sourced only from the display sidecar, never
+		# by parsing or loading the save file (the probe above stays read-only).
+		state["content_pack_id"] = SaveSlots.valid_content_pack_id(
+			info.get(SaveSlots.INFO_CONTENT_PACK_ID_KEY, ""))
+		state["content_pack_version"] = SaveSlots.valid_content_pack_version(
+			info.get(SaveSlots.INFO_CONTENT_PACK_VERSION_KEY, ""))
+		state["content_pack_checksum"] = SaveSlots.valid_content_pack_checksum(
+			info.get(SaveSlots.INFO_CONTENT_PACK_CHECKSUM_KEY, ""))
 		# The rename sidecar is the player's label; a save-header `city_name`
 		# is the fallback. Empty means "unknown", never a fabricated name.
 		var city := str(state["name"])
@@ -7743,6 +7761,10 @@ func _restore_backup() -> bool:
 	var restored := _probe_save_path(path)
 	if not bool(restored.get("present", false)) or bool(restored.get("corrupt", false)):
 		return false
+	# Keep the display sidecar aligned with the restored save's pack identity.
+	# Matching keys and base-only sidecars are a byte-preserving no-op.
+	SaveSlots.refresh_info_content_pack(
+		_slot_root_dir(), int(candidate.get("slot", 1)))
 	_recover_restored = true
 	_recover_target = {}
 	_save_file_path = _compute_save_path(_cli_args)
@@ -8082,6 +8104,7 @@ func _refresh_slot_rows() -> void:
 			card_description += " · " + _i18n.t(
 				"base.ui.menu.slots.a11y.details",
 				_slot_city_meta_args(entry))
+			card_description += " · " + _slot_pack_badge_text(entry)
 		var thumb_path := _slot_thumb_path(slot)
 		if present and not corrupt and FileAccess.file_exists(thumb_path):
 			var image := SaveSlots.load_thumbnail(thumb_path)
@@ -8106,7 +8129,7 @@ func _refresh_slot_rows() -> void:
 		button.disabled = not readable
 		_apply_slot_row_style(button, entry)
 		button.accessibility_name = card_name
-		button.accessibility_description = card_description
+		button.accessibility_description = _a11y_clamp(card_description)
 		button.focus_entered.connect(_on_overlay_focus.bind(button))
 		button.pressed.connect(_on_slot_row_pressed.bind(slot))
 		row.add_child(button)
@@ -8182,6 +8205,7 @@ func _slot_detail_text(entry: Dictionary) -> String:
 		"day": day_text,
 	}))
 	parts.append(_i18n.t("base.ui.menu.slots.city_meta", _slot_city_meta_args(entry)))
+	parts.append(_slot_pack_badge_text(entry))
 	parts.append(_i18n.t("base.ui.menu.slots.saved", {
 		"date": _save_date_label(int(entry.get("modified_unix", 0))),
 	}))
@@ -8213,6 +8237,27 @@ func _slot_city_meta_args(entry: Dictionary) -> Dictionary:
 		"tier": tier_text,
 		"buildings": buildings_text,
 	}
+
+
+## Localized content-pack badge for a readable slot, or the localized missing
+## marker when the display sidecar has no valid pack identity. The version is
+## omitted from the badge when the save header did not carry one (bridge D-034
+## v2 saves record id + checksum only).
+func _slot_pack_badge_text(entry: Dictionary) -> String:
+	var pack_id := SaveSlots.valid_content_pack_id(
+		entry.get("content_pack_id", ""))
+	if pack_id.is_empty():
+		return MISSING_FIELD
+	var version := SaveSlots.valid_content_pack_version(
+		entry.get("content_pack_version", ""))
+	if version.is_empty():
+		return _i18n.t("base.ui.menu.slots.pack_badge_no_version", {
+			"pack": pack_id,
+		})
+	return _i18n.t("base.ui.menu.slots.pack_badge", {
+		"pack": pack_id,
+		"version": version,
+	})
 
 
 ## Apply the live search to the display-ordered model. A row that is being

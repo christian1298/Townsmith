@@ -68,6 +68,16 @@ const THUMB_HEIGHT := 180
 const SAVE_PARSE_LIMIT := 4 * 1024 * 1024
 ## Sidecar key holding the camera pose that produced the real thumbnail.
 const THUMB_POSE_KEY := "thumbnail_pose"
+## Display-only info-sidecar keys for the live content pack recorded from the
+## save header. Base-only saves omit all three keys so their sidecar shape (and
+## bytes) stay unchanged; these fields never enter the save JSON itself.
+const INFO_CONTENT_PACK_ID_KEY := "content_pack_id"
+const INFO_CONTENT_PACK_VERSION_KEY := "content_pack_version"
+const INFO_CONTENT_PACK_CHECKSUM_KEY := "content_pack_checksum"
+## Bounds for the display-only pack identity copied from a save header.
+const CONTENT_PACK_ID_MAX := 128
+const CONTENT_PACK_VERSION_MAX := 64
+const CONTENT_PACK_CHECKSUM_MAX := 96
 
 ## Latin fold table for the picker search. Deliberately small and explicit: the
 ## save list is name/city text, and a fixed table keeps the match deterministic
@@ -335,7 +345,177 @@ static func read_info(root: String, slot: int) -> Dictionary:
 		result["placement_count"] = placement_count
 	if data.has("thumbnail_pose") and typeof(data.get("thumbnail_pose")) == TYPE_DICTIONARY:
 		result[THUMB_POSE_KEY] = data.get(THUMB_POSE_KEY)
+	# Display-only live-pack identity. A partial or malformed identity is
+	# dropped as a unit so the picker renders the localized missing marker.
+	var pack_id := valid_content_pack_id(data.get(INFO_CONTENT_PACK_ID_KEY))
+	if not pack_id.is_empty():
+		result[INFO_CONTENT_PACK_ID_KEY] = pack_id
+		var pack_version := valid_content_pack_version(
+			data.get(INFO_CONTENT_PACK_VERSION_KEY))
+		if not pack_version.is_empty():
+			result[INFO_CONTENT_PACK_VERSION_KEY] = pack_version
+		var pack_checksum := valid_content_pack_checksum(
+			data.get(INFO_CONTENT_PACK_CHECKSUM_KEY))
+		if not pack_checksum.is_empty():
+			result[INFO_CONTENT_PACK_CHECKSUM_KEY] = pack_checksum
 	return result
+
+
+## Bounded printable single-line text, or "" when wrong-typed, blank,
+## over-long, or carrying control characters. Shared by the save-header reader
+## and the read_info validator so both sides agree on what is renderable.
+static func _bounded_pack_text(value: Variant, max_length: int) -> String:
+	if typeof(value) != TYPE_STRING and typeof(value) != TYPE_STRING_NAME:
+		return ""
+	var raw := str(value)
+	if raw != raw.strip_edges():
+		return ""
+	if raw.is_empty() or raw.length() > max_length:
+		return ""
+	for index in raw.length():
+		var code := raw.unicode_at(index)
+		if code < 0x20 or code == 0x7f:
+			return ""
+	return raw
+
+
+## A valid live pack id, or "" for absent/base/malformed values.
+static func valid_content_pack_id(value: Variant) -> String:
+	var text := _bounded_pack_text(value, CONTENT_PACK_ID_MAX)
+	if text.is_empty() or text.to_lower() == "base":
+		return ""
+	return text
+
+
+## A valid pack version string, or "" when absent/malformed.
+static func valid_content_pack_version(value: Variant) -> String:
+	return _bounded_pack_text(value, CONTENT_PACK_VERSION_MAX)
+
+
+## A valid pack/registry/documents checksum token (hex, `blake3:...`, etc.),
+## or "" when absent/malformed.
+static func valid_content_pack_checksum(value: Variant) -> String:
+	var text := _bounded_pack_text(value, CONTENT_PACK_CHECKSUM_MAX)
+	if text.is_empty():
+		return ""
+	for index in text.length():
+		var code := text.unicode_at(index)
+		var allowed := (
+			(code >= 0x30 and code <= 0x39)
+			or (code >= 0x41 and code <= 0x5a)
+			or (code >= 0x61 and code <= 0x7a)
+			or code == 0x3a
+			or code == 0x5f
+			or code == 0x2d
+		)
+		if not allowed:
+			return ""
+	return text
+
+
+## Read-only, bounded pack identity from a save header, or `{}` for a
+## base-only/malformed/missing/oversized save. Never writes or normalizes the
+## save file. Recognizes the bridge D-034 v2 envelope (`pack_id`,
+## `pack_checksum`, `registry_checksum`) and the server v3 envelope
+## (`pack_id`, `pack_version`, `documents_checksum`) plus mirroring aliases.
+## Base-only saves have no `content` object, so an empty result is the normal
+## base case.
+static func read_save_content_pack(path: String) -> Dictionary:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return {}
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		return {}
+	var size := file.get_length()
+	if size <= 0 or size > SAVE_PARSE_LIMIT:
+		file.close()
+		return {}
+	var text := file.get_as_text()
+	file.close()
+	if text.is_empty():
+		return {}
+	var parsed = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {}
+	var content = (parsed as Dictionary).get("content")
+	if typeof(content) != TYPE_DICTIONARY:
+		return {}
+	var content_data: Dictionary = content
+	var pack_id := ""
+	for key in ["pack_id", "content_pack_id"]:
+		pack_id = valid_content_pack_id(content_data.get(key))
+		if not pack_id.is_empty():
+			break
+	if pack_id.is_empty():
+		return {}
+	var identity := {INFO_CONTENT_PACK_ID_KEY: pack_id}
+	var version := ""
+	for key in ["pack_version", "content_pack_version", "version"]:
+		version = valid_content_pack_version(content_data.get(key))
+		if not version.is_empty():
+			break
+	if not version.is_empty():
+		identity[INFO_CONTENT_PACK_VERSION_KEY] = version
+	var checksum := ""
+	for key in [
+		"pack_checksum", "documents_checksum", "registry_checksum",
+		"content_pack_checksum", "checksum",
+	]:
+		checksum = valid_content_pack_checksum(content_data.get(key))
+		if not checksum.is_empty():
+			break
+	if not checksum.is_empty():
+		identity[INFO_CONTENT_PACK_CHECKSUM_KEY] = checksum
+	return identity
+
+
+## Apply `identity` to a raw info-sidecar dictionary in place. An empty
+## identity (base-only save or invalid header) leaves a clean sidecar alone
+## and removes stale pack keys so a badge can never outlive the saved identity.
+## Returns true when any key in `data` changed.
+static func _apply_content_pack_keys(data: Dictionary, identity: Dictionary) -> bool:
+	var changed := false
+	var pack_id := str(identity.get(INFO_CONTENT_PACK_ID_KEY, ""))
+	if pack_id.is_empty():
+		for key in [
+			INFO_CONTENT_PACK_ID_KEY,
+			INFO_CONTENT_PACK_VERSION_KEY,
+			INFO_CONTENT_PACK_CHECKSUM_KEY,
+		]:
+			if data.has(key):
+				data.erase(key)
+				changed = true
+		return changed
+	if not data.has(INFO_CONTENT_PACK_ID_KEY) \
+			or str(data.get(INFO_CONTENT_PACK_ID_KEY, "")) != pack_id:
+		data[INFO_CONTENT_PACK_ID_KEY] = pack_id
+		changed = true
+	for key in [
+		INFO_CONTENT_PACK_VERSION_KEY,
+		INFO_CONTENT_PACK_CHECKSUM_KEY,
+	]:
+		var desired := str(identity.get(key, ""))
+		if desired.is_empty():
+			if data.has(key):
+				data.erase(key)
+				changed = true
+		elif not data.has(key) or str(data.get(key, "")) != desired:
+			data[key] = desired
+			changed = true
+	return changed
+
+
+## Refresh the display-only content-pack keys in `slot-N.info.json` from the
+## save header without touching the save. Base-only/missing sidecars with no
+## pack keys are left byte-identical (no write at all); a matching identity is
+## also a no-op. Atomic on change.
+static func refresh_info_content_pack(root: String, slot: int) -> bool:
+	var path := info_path(root, slot)
+	var data := read_info_raw(root, slot)
+	var identity := read_save_content_pack(slot_path(root, slot))
+	if not _apply_content_pack_keys(data, identity):
+		return true
+	return _write_json_atomic(path, data)
 
 
 ## Whole JSON number in `[min_value, max_value]`, or -1 when missing, a wrong
@@ -394,11 +574,18 @@ static func read_info_raw(root: String, slot: int) -> Dictionary:
 
 
 ## Read-modify-write the info sidecar atomically. Existing values are kept
-## unless `values` replaces them; a bad file is treated as empty.
+## unless `values` replaces them; a bad file is treated as empty. The
+## display-only content-pack identity is refreshed from the save header on
+## every write (base-only saves add no pack keys) without parsing or writing
+## the save itself.
 static func merge_info(root: String, slot: int, values: Dictionary) -> bool:
 	var data := read_info_raw(root, slot)
 	for key in values.keys():
 		data[key] = values[key]
+	var pack_changed := _apply_content_pack_keys(
+		data, read_save_content_pack(slot_path(root, slot)))
+	if values.is_empty() and not pack_changed:
+		return true
 	return _write_json_atomic(info_path(root, slot), data)
 
 
@@ -441,6 +628,9 @@ static func repair_previews(root: String) -> Dictionary:
 		if not save_is_readable(root, slot):
 			skipped += 1
 			continue
+		# Refresh only the display-side pack identity from the save header; an
+		# already-correct sidecar is not rewritten, so existing bytes survive.
+		refresh_info_content_pack(root, slot)
 		var thumb := thumb_path(root, slot)
 		var had_corrupt := false
 		if FileAccess.file_exists(thumb):

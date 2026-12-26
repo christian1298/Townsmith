@@ -42,18 +42,19 @@ const COL_READABLE := 12
 const COL_CORRUPT := 13
 const COL_THUMBNAIL := 14
 const COL_METADATA := 15
-const COL_MISSING := 16
-const COL_COUNT := 17
+const COL_PACK := 16
+const COL_MISSING := 17
+const COL_COUNT := 18
 
 const EN_COLUMNS := [
 	"Slot", "ID", "State", "Name", "City", "Population", "Day", "Age",
 	"Tier", "Buildings", "Placements", "Size (bytes)", "Readable", "Corrupt",
-	"Thumbnail", "Metadata", "Missing",
+	"Thumbnail", "Metadata", "Pack", "Missing",
 ]
 const DE_COLUMNS := [
 	"Slot", "ID", "Status", "Name", "Stadt", "Bevölkerung", "Tag",
 	"Zeitalter", "Stufe", "Gebäude", "Platzierungen", "Größe (Bytes)",
-	"Lesbar", "Beschädigt", "Vorschaubild", "Metadaten", "Fehlend",
+	"Lesbar", "Beschädigt", "Vorschaubild", "Metadaten", "Paket", "Fehlend",
 ]
 const PSEUDO_ACCENTS := {
 	"a": "á", "e": "é", "i": "í", "o": "ó", "u": "ú", "y": "ý",
@@ -101,6 +102,7 @@ const EXPORT_KEYS := [
 	"base.ui.menu.slots.export.column.corrupt",
 	"base.ui.menu.slots.export.column.thumbnail",
 	"base.ui.menu.slots.export.column.metadata",
+	"base.ui.menu.slots.export.column.pack",
 	"base.ui.menu.slots.export.column.missing",
 	"base.ui.menu.slots.export.missing.slot",
 	"base.ui.menu.slots.export.missing.name",
@@ -119,6 +121,9 @@ const EXPORT_KEYS := [
 	"base.ui.menu.slots.export.missing.empty",
 	"base.ui.menu.slots.export.missing.corrupt_save",
 	"base.ui.menu.slots.export.missing.metadata",
+	"base.ui.menu.slots.export.missing.pack",
+	"base.ui.menu.slots.pack_badge",
+	"base.ui.menu.slots.pack_badge_no_version",
 ]
 
 var _checks := 0
@@ -289,7 +294,7 @@ func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(slots_dir)
 
 	# --- deterministic fixture: readable, corrupt+escaped, empty -----------
-	var save1 := "{\"format_version\":1,\"fixture\":\"full\"}"
+	var save1 := "{\"format_version\":2,\"content\":{\"format_version\":1,\"pack_id\":\"copper:age\",\"pack_checksum\":\"ad4c645869a411ed\",\"registry_checksum\":\"330a538d07805b50\"},\"fixture\":\"full\"}"
 	var save2 := "{not json"
 	var weird_name := "A\tB \"q\"\nC"
 	var save1_size := save1.to_utf8_buffer().size()
@@ -306,6 +311,9 @@ func _run() -> void:
 			"city_tier": 3,
 			"completed_buildings": 42,
 			"placement_count": 45,
+			"content_pack_id": "copper:age",
+			"content_pack_version": "0.1.0",
+			"content_pack_checksum": "ad4c645869a411ed",
 		})
 	), "fixture.info1")
 	var thumb := Image.create(8, 8, false, Image.FORMAT_RGBA8)
@@ -363,10 +371,10 @@ func _run() -> void:
 	var escaped_weird := "\"A\tB \"\"q\"\"\nC\""
 	var en_expected := "\n".join([
 		"# Save slots — 3 slots · 1 readable · 1 corrupt · 1 empty",
-		"Slot\tID\tState\tName\tCity\tPopulation\tDay\tAge\tTier\tBuildings\tPlacements\tSize (bytes)\tReadable\tCorrupt\tThumbnail\tMetadata\tMissing",
-		"1\tslot-1\tReadable\tHarbor\tHarbor\t1,234\t12\tIndustrial\t3\t42\t45\t%d\tYes\tNo\tYes\tAvailable\t" % save1_size,
-		"2\tslot-2\tCorrupt save\t%s\t%s\t—\t—\t—\t—\t—\t—\t%d\tNo\tYes\tNo\tAvailable\tcorrupt save · population unavailable · day unavailable · age unavailable · tier unavailable · buildings unavailable · placements unavailable" % [escaped_weird, escaped_weird, save2_size],
-		"3\tslot-3\tEmpty\t—\t—\t—\t—\t—\t—\t—\t—\t—\tNo\tNo\tNo\tMissing\tslot empty · name unavailable · city unavailable · population unavailable · day unavailable · age unavailable · tier unavailable · buildings unavailable · placements unavailable · save missing · metadata missing",
+		"Slot\tID\tState\tName\tCity\tPopulation\tDay\tAge\tTier\tBuildings\tPlacements\tSize (bytes)\tReadable\tCorrupt\tThumbnail\tMetadata\tPack\tMissing",
+		"1\tslot-1\tReadable\tHarbor\tHarbor\t1,234\t12\tIndustrial\t3\t42\t45\t%d\tYes\tNo\tYes\tAvailable\tPack copper:age 0.1.0\t" % save1_size,
+		"2\tslot-2\tCorrupt save\t%s\t%s\t—\t—\t—\t—\t—\t—\t%d\tNo\tYes\tNo\tAvailable\t—\tcorrupt save · population unavailable · day unavailable · age unavailable · tier unavailable · buildings unavailable · placements unavailable · pack unavailable" % [escaped_weird, escaped_weird, save2_size],
+		"3\tslot-3\tEmpty\t—\t—\t—\t—\t—\t—\t—\t—\t—\tNo\tNo\tNo\tMissing\t—\tslot empty · name unavailable · city unavailable · population unavailable · day unavailable · age unavailable · tier unavailable · buildings unavailable · placements unavailable · save missing · pack unavailable · metadata missing",
 	]) + "\n"
 	var text_en: String = menu.export_text()
 	full_ok = _check(text_en == en_expected, "full.exact_en_tsv") and full_ok
@@ -395,6 +403,7 @@ func _run() -> void:
 			and str(row1[COL_CORRUPT]) == "No"
 			and str(row1[COL_THUMBNAIL]) == "Yes"
 			and str(row1[COL_METADATA]) == "Available"
+			and str(row1[COL_PACK]) == "Pack copper:age 0.1.0"
 			and str(row1[COL_MISSING]).is_empty(),
 		"full.row1_values"
 	) and full_ok
@@ -408,8 +417,10 @@ func _run() -> void:
 			and str(row2[COL_CORRUPT]) == "Yes"
 			and str(row2[COL_THUMBNAIL]) == "No"
 			and str(row2[COL_METADATA]) == "Available"
+			and str(row2[COL_PACK]) == "—"
 			and str(row2[COL_MISSING]).contains("corrupt save")
-			and str(row2[COL_MISSING]).contains("population unavailable"),
+			and str(row2[COL_MISSING]).contains("population unavailable")
+			and str(row2[COL_MISSING]).contains("pack unavailable"),
 		"full.row2_corrupt"
 	) and full_ok
 	var row3: Array = rows[2]
@@ -423,8 +434,10 @@ func _run() -> void:
 			and str(row3[COL_CORRUPT]) == "No"
 			and str(row3[COL_THUMBNAIL]) == "No"
 			and str(row3[COL_METADATA]) == "Missing"
+			and str(row3[COL_PACK]) == "—"
 			and str(row3[COL_MISSING]).contains("slot empty")
 			and str(row3[COL_MISSING]).contains("save missing")
+			and str(row3[COL_MISSING]).contains("pack unavailable")
 			and str(row3[COL_MISSING]).contains("metadata missing"),
 		"full.row3_empty"
 	) and full_ok
@@ -700,6 +713,8 @@ func _run() -> void:
 			"name": "Zero", "city": "Zero", "population": 0, "age_days": 0,
 			"city_age": "wood", "city_tier": 1, "completed_buildings": 0,
 			"placement_count": 0, "size": 0, "path": "",
+			"content_pack_id": "copper:age",
+			"content_pack_version": "0.1.0",
 		},
 	]
 	menu.set_slot_export_model_override({"states": absent_states})
@@ -730,12 +745,14 @@ func _run() -> void:
 				and str(missing_row[COL_CORRUPT]) == "—"
 				and str(missing_row[COL_THUMBNAIL]) == "No"
 				and str(missing_row[COL_METADATA]) == "Missing"
+				and str(missing_row[COL_PACK]) == "—"
 				and str(missing_row[COL_MISSING]).contains("present state unavailable")
 				and str(missing_row[COL_MISSING]).contains("corrupt state unavailable")
 				and str(missing_row[COL_MISSING]).contains("readable state unavailable")
 				and str(missing_row[COL_MISSING]).contains("name unavailable")
 				and str(missing_row[COL_MISSING]).contains("population unavailable")
 				and str(missing_row[COL_MISSING]).contains("size unavailable")
+				and str(missing_row[COL_MISSING]).contains("pack unavailable")
 				and str(missing_row[COL_MISSING]).contains("metadata missing"),
 			"absent.all_dash_reasons"
 		) and absent_ok
@@ -755,11 +772,13 @@ func _run() -> void:
 				and str(bad_row[COL_CORRUPT]) == "No"
 				and str(bad_row[COL_THUMBNAIL]) == "No"
 				and str(bad_row[COL_METADATA]) == "Missing"
+				and str(bad_row[COL_PACK]) == "—"
 				and str(bad_row[COL_MISSING]).contains("population unavailable")
 				and str(bad_row[COL_MISSING]).contains("age unavailable")
 				and str(bad_row[COL_MISSING]).contains("tier unavailable")
 				and str(bad_row[COL_MISSING]).contains("placements unavailable")
 				and str(bad_row[COL_MISSING]).contains("size unavailable")
+				and str(bad_row[COL_MISSING]).contains("pack unavailable")
 				and not str(bad_row).contains("\t0\t"),
 			"absent.wrong_type_negative"
 		) and absent_ok
@@ -778,6 +797,7 @@ func _run() -> void:
 				and str(zero_row[COL_CORRUPT]) == "No"
 				and str(zero_row[COL_THUMBNAIL]) == "No"
 				and str(zero_row[COL_METADATA]) == "Available"
+				and str(zero_row[COL_PACK]) == "Pack copper:age 0.1.0"
 				and str(zero_row[COL_MISSING]).is_empty(),
 			"absent.genuine_zero_kept"
 		) and absent_ok
@@ -999,10 +1019,10 @@ func _run() -> void:
 	var de_columns: Array = menu.export_columns()
 	var de_expected := "\n".join([
 		"# Spielstände — 3 Slots · 1 lesbar · 1 beschädigt · 1 leer",
-		"Slot\tID\tStatus\tName\tStadt\tBevölkerung\tTag\tZeitalter\tStufe\tGebäude\tPlatzierungen\tGröße (Bytes)\tLesbar\tBeschädigt\tVorschaubild\tMetadaten\tFehlend",
-		"1\tslot-1\tLesbar\tHarbor\tHarbor\t1.234\t12\tIndustrie\t3\t42\t45\t%d\tJa\tNein\tJa\tVerfügbar\t" % save1_size,
-		"2\tslot-2\tBeschädigter Spielstand\t%s\t%s\t—\t—\t—\t—\t—\t—\t%d\tNein\tJa\tNein\tVerfügbar\tbeschädigter Spielstand · Bevölkerung nicht verfügbar · Tag nicht verfügbar · Zeitalter nicht verfügbar · Stufe nicht verfügbar · Gebäude nicht verfügbar · Platzierungen nicht verfügbar" % [escaped_weird, escaped_weird, save2_size],
-		"3\tslot-3\tLeer\t—\t—\t—\t—\t—\t—\t—\t—\t—\tNein\tNein\tNein\tFehlend\tSlot leer · Name nicht verfügbar · Stadt nicht verfügbar · Bevölkerung nicht verfügbar · Tag nicht verfügbar · Zeitalter nicht verfügbar · Stufe nicht verfügbar · Gebäude nicht verfügbar · Platzierungen nicht verfügbar · Spielstand fehlt · Metadaten fehlen",
+		"Slot\tID\tStatus\tName\tStadt\tBevölkerung\tTag\tZeitalter\tStufe\tGebäude\tPlatzierungen\tGröße (Bytes)\tLesbar\tBeschädigt\tVorschaubild\tMetadaten\tPaket\tFehlend",
+		"1\tslot-1\tLesbar\tHarbor\tHarbor\t1.234\t12\tIndustrie\t3\t42\t45\t%d\tJa\tNein\tJa\tVerfügbar\tPaket copper:age 0.1.0\t" % save1_size,
+		"2\tslot-2\tBeschädigter Spielstand\t%s\t%s\t—\t—\t—\t—\t—\t—\t%d\tNein\tJa\tNein\tVerfügbar\t—\tbeschädigter Spielstand · Bevölkerung nicht verfügbar · Tag nicht verfügbar · Zeitalter nicht verfügbar · Stufe nicht verfügbar · Gebäude nicht verfügbar · Platzierungen nicht verfügbar · Paket nicht verfügbar" % [escaped_weird, escaped_weird, save2_size],
+		"3\tslot-3\tLeer\t—\t—\t—\t—\t—\t—\t—\t—\t—\tNein\tNein\tNein\tFehlend\t—\tSlot leer · Name nicht verfügbar · Stadt nicht verfügbar · Bevölkerung nicht verfügbar · Tag nicht verfügbar · Zeitalter nicht verfügbar · Stufe nicht verfügbar · Gebäude nicht verfügbar · Platzierungen nicht verfügbar · Spielstand fehlt · Paket nicht verfügbar · Metadaten fehlen",
 	]) + "\n"
 	var text_de: String = menu.export_text()
 	i18n_ok = _check(
@@ -1055,6 +1075,9 @@ func _run() -> void:
 		"base.ui.menu.slots.export_button",
 		"base.ui.menu.slots.export.summary",
 		"base.ui.menu.slots.export.column.city",
+		"base.ui.menu.slots.export.column.pack",
+		"base.ui.menu.slots.pack_badge",
+		"base.ui.menu.slots.export.missing.pack",
 		"base.ui.menu.slots.copy_clipboard_unavailable",
 		"base.ui.menu.slots.exported",
 	]:

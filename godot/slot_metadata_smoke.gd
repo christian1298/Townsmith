@@ -167,6 +167,9 @@ func _info_matches(root: String, slot: int, expected: Dictionary) -> bool:
 			== int(expected.get("completed_buildings", -2))
 		and int(info.get("placement_count", -1))
 			== int(expected.get("placement_count", -2))
+		and not raw.has(SaveSlots.INFO_CONTENT_PACK_ID_KEY)
+		and not raw.has(SaveSlots.INFO_CONTENT_PACK_VERSION_KEY)
+		and not raw.has(SaveSlots.INFO_CONTENT_PACK_CHECKSUM_KEY)
 	)
 
 
