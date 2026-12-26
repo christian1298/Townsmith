@@ -2252,15 +2252,30 @@ impl ServerWorld {
             .values()
             .map(|&index| {
                 let placement = &placements[index];
+                let recipe_id = self.interest_recipe_id(placement.id);
                 placement_building(
                     placement,
                     self.placement_edits
                         .get(&placement.id)
                         .map_or(0, PlacementEditLog::revision),
+                    recipe_id.as_deref(),
                 )
             })
             .collect();
         (buildings, truncated)
+    }
+
+    /// Current built-in recipe id for a placement-backed industry workshop.
+    ///
+    /// Returns `None` when no industry store is open, the store belongs to a
+    /// different seed, the placement has no site, or the site is not a workshop.
+    fn interest_recipe_id(&self, placement_id: u64) -> Option<String> {
+        let store = self.industry.as_ref()?;
+        if store.seed != self.seed {
+            return None;
+        }
+        let site = store.site(placement_id)?;
+        site.recipe().map(|recipe| recipe.id.to_string())
     }
 
     /// Synthetic matches for the inclusive interest circle, at most
@@ -5684,6 +5699,8 @@ pub fn synthetic_building(id: u64) -> BuildingView {
         ],
         radius_m: INTEREST_BUILDING_RADIUS_M,
         placement_revision: 0,
+        name: String::new(),
+        recipe_id: None,
     }
 }
 
@@ -5695,7 +5712,11 @@ pub fn synthetic_building(id: u64) -> BuildingView {
 /// value is a render hint and is not revalidated against the blueprint.
 /// `revision` is the accepted voxel-edit revision for this placement (`0` when
 /// it has no accepted batch).
-fn placement_building(placement: &Placement, revision: u32) -> BuildingView {
+fn placement_building(
+    placement: &Placement,
+    revision: u32,
+    recipe_id: Option<&str>,
+) -> BuildingView {
     let half = placement.footprint_m[0].max(placement.footprint_m[1]) * 0.5;
     BuildingView {
         id: placement.id,
@@ -5706,6 +5727,8 @@ fn placement_building(placement: &Placement, revision: u32) -> BuildingView {
             INTEREST_BUILDING_RADIUS_M
         },
         placement_revision: revision,
+        name: placement.name.clone(),
+        recipe_id: recipe_id.map(ToString::to_string),
     }
 }
 
@@ -8349,18 +8372,24 @@ mod tests {
                     center: [0.0, 0.0],
                     radius_m: INTEREST_BUILDING_RADIUS_M,
                     placement_revision: 0,
+                    name: String::new(),
+                    recipe_id: None,
                 },
                 BuildingView {
                     id: 2,
                     center: [INTEREST_BUILDING_SPACING_M, 0.0],
                     radius_m: INTEREST_BUILDING_RADIUS_M,
                     placement_revision: 0,
+                    name: String::new(),
+                    recipe_id: None,
                 },
                 BuildingView {
                     id: 3,
                     center: [2.0 * INTEREST_BUILDING_SPACING_M, 0.0],
                     radius_m: INTEREST_BUILDING_RADIUS_M,
                     placement_revision: 0,
+                    name: String::new(),
+                    recipe_id: None,
                 },
             ]
         );
@@ -8500,9 +8529,59 @@ mod tests {
                 center: [12.0, -4.0],
                 radius_m: 8.0,
                 placement_revision: 0,
+                name: "Interest House 7".to_string(),
+                recipe_id: None,
             }]
         );
         assert_eq!(world.interest_buildings(), buildings);
+    }
+
+    #[test]
+    fn interest_buildings_report_authoritative_name_and_workshop_recipe() {
+        let mut workshop = interest_placement(1, 0.0, 0.0, [8.0, 8.0]);
+        workshop.job_slots = 1;
+        let farm = interest_placement(2, 32.0, 0.0, [8.0, 8.0]);
+        let mut world = world_with_placements(vec![workshop, farm]);
+        let mut industry = IndustryStore::new(SEED);
+        industry
+            .add_workshop_site(1, "clothing")
+            .expect("workshop site");
+        industry
+            .add_site(2, core_city::industry::IndustryKind::Farm)
+            .expect("farm site");
+        world.industry = Some(industry.clone());
+        world.apply(&set_interest(0.0, 0.0, 64.0));
+        let checksum = world.checksum();
+
+        let (buildings, truncated) = interest_building_view(&world);
+        assert!(!truncated);
+        assert_eq!(buildings.len(), 2);
+        assert_eq!(buildings[0].id, 1);
+        assert_eq!(buildings[0].name, "Interest House 1");
+        assert_eq!(buildings[0].recipe_id.as_deref(), Some("clothing"));
+        assert_eq!(buildings[1].id, 2);
+        assert_eq!(buildings[1].name, "Interest House 2");
+        assert_eq!(buildings[1].recipe_id, None);
+        assert_eq!(world.checksum(), checksum, "interest view is view-only");
+
+        // A recipe switch is reflected by the next authoritative view and a
+        // different-seed store cannot leak a recipe into this world.
+        world.set_role(ClientRole::Mayor);
+        match world.apply(&ClientCommand::SetWorkshopRecipe {
+            placement_id: 1,
+            recipe_id: "planks".to_string(),
+        }) {
+            ServerMessage::SetWorkshopRecipeResult { .. } => {}
+            other => panic!("expected set_workshop_recipe_result, got {other:?}"),
+        }
+        let (rebuilt, _) = interest_building_view(&world);
+        assert_eq!(rebuilt[0].recipe_id.as_deref(), Some("planks"));
+        let mut mismatched = industry.clone();
+        mismatched.seed = SEED + 1;
+        world.industry = Some(mismatched);
+        let (other_seed, _) = interest_building_view(&world);
+        assert_eq!(other_seed[0].recipe_id, None);
+        assert_eq!(other_seed[0].name, "Interest House 1");
     }
 
     #[test]
@@ -8524,6 +8603,8 @@ mod tests {
                 center: [10.0, 0.0],
                 radius_m: 2.0,
                 placement_revision: 0,
+                name: "Interest House 2".to_string(),
+                recipe_id: None,
             }]
         );
 
@@ -8540,12 +8621,16 @@ mod tests {
                     center: [100.0, 0.0],
                     radius_m: 10.0,
                     placement_revision: 0,
+                    name: "Interest House 1".to_string(),
+                    recipe_id: None,
                 },
                 BuildingView {
                     id: 2,
                     center: [10.0, 0.0],
                     radius_m: 2.0,
                     placement_revision: 0,
+                    name: "Interest House 2".to_string(),
+                    recipe_id: None,
                 },
             ]
         );
@@ -8595,6 +8680,8 @@ mod tests {
                 center: [8.0, 0.0],
                 radius_m: 3.0,
                 placement_revision: 0,
+                name: "Interest House 3".to_string(),
+                recipe_id: None,
             }],
             "the default viewport already reports the placement"
         );
@@ -8612,6 +8699,8 @@ mod tests {
                         center: [8.0, 0.0],
                         radius_m: 3.0,
                         placement_revision: 0,
+                        name: "Interest House 3".to_string(),
+                        recipe_id: None,
                     }]
                 );
             }
@@ -8646,7 +8735,7 @@ mod tests {
     #[test]
     fn placement_building_radius_is_finite_and_positive() {
         let mut placement = interest_placement(1, 0.0, 0.0, [16.0, 9.0]);
-        assert_eq!(placement_building(&placement, 0).radius_m, 8.0);
+        assert_eq!(placement_building(&placement, 0, None).radius_m, 8.0);
 
         for footprint in [
             [0.0, 0.0],
@@ -8655,7 +8744,7 @@ mod tests {
             [f32::INFINITY, 4.0],
         ] {
             placement.footprint_m = footprint;
-            let radius = placement_building(&placement, 0).radius_m;
+            let radius = placement_building(&placement, 0, None).radius_m;
             assert!(
                 radius.is_finite() && radius > 0.0,
                 "footprint {footprint:?} produced an invalid radius {radius}"

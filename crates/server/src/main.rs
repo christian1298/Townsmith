@@ -41,7 +41,7 @@ use townsmith_server::placement::{
 };
 use townsmith_server::pricing_smoke::run_live_pack_pricing_smoke;
 use townsmith_server::protocol::{run_loopback_smoke, Rejection, LOOPBACK_SEED};
-use townsmith_server::recipe_smoke::run_recipe_smoke;
+use townsmith_server::recipe_smoke::{run_recipe_smoke, write_recipe_fixture};
 use townsmith_server::road_width_smoke::run_road_width_smoke;
 use townsmith_server::save::{content_load_mode, ContentIdentity, ContentLoadMode, LoadedWorld};
 use townsmith_server::settlement_smoke::run_settlement_smoke;
@@ -3489,6 +3489,14 @@ fn print_usage() {
             "                             TOWNSMITH_ACCOUNT_PASSWORD); no prompt\n",
             "                             An id is derived from the normalized name\n",
             "\n",
+            "Dev fixture writers (absolute paths; development smoke helpers only,\n",
+            "never served, not production world generation):\n",
+            "  --placement-fixture DIR    Write the deterministic 3D client .tsbp\n",
+            "                             fixture library and print SERVER_PLACEMENT_FIXTURE\n",
+            "  --recipe-fixture PATH      Write a deterministic save with placements 1\n",
+            "                             (planks workshop), 2 (farm), 3 (no site) and an\n",
+            "                             industry store, then print SERVER_RECIPE_FIXTURE\n",
+            "\n",
             "--content-registry and --content-ids are independent process configuration;\n",
             "neither is saved, and a loaded world starts from the base-only registry.\n",
             "The account store is process configuration too: no frame reads it yet, so\n",
@@ -3936,6 +3944,21 @@ fn main() {
             Ok(hash) => println!("SERVER_PLACEMENT_FIXTURE hash={hash} status=ok"),
             Err(error) => {
                 eprintln!("SERVER_PLACEMENT_FIXTURE status=error error={error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+
+    if let Some(path) = arg_value("--recipe-fixture") {
+        let path = PathBuf::from(&path);
+        match write_recipe_fixture(&path) {
+            Ok(report) => println!(
+                "SERVER_RECIPE_FIXTURE status=ok placed={} sites={} workshops={} checksum={}",
+                report.placed, report.sites, report.workshops, report.checksum
+            ),
+            Err(error) => {
+                eprintln!("SERVER_RECIPE_FIXTURE status=error error={error}");
                 std::process::exit(2);
             }
         }

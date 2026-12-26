@@ -40,6 +40,19 @@ pub struct RecipeSmokeReport {
     pub checksum: String,
 }
 
+/// Outcome of [`write_recipe_fixture`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeFixtureReport {
+    /// Number of authoritative placements stored in the fixture save.
+    pub placed: usize,
+    /// Number of seeded industry sites.
+    pub sites: usize,
+    /// Number of seeded workshop sites.
+    pub workshops: usize,
+    /// Deterministic world checksum of the fixture save.
+    pub checksum: String,
+}
+
 struct TempDir(std::path::PathBuf);
 
 impl TempDir {
@@ -102,6 +115,86 @@ fn placement_id(message: &ServerMessage) -> Option<u64> {
         ServerMessage::PlaceBlueprintResult { placement_id, .. } => Some(*placement_id),
         _ => None,
     }
+}
+
+/// Write a deterministic dev-only save fixture with three placements and an
+/// industry store: placement 1 is a `planks` workshop, placement 2 is a farm
+/// (non-workshop), and placement 3 has no industry site.
+///
+/// The fixture is built through the public authoritative placement commands in
+/// a throwaway library and saved through the normal atomic save path. The
+/// temporary library is removed before returning and no server-local path is
+/// written into the save. `save_path` must be absolute. This is a development
+/// smoke helper behind `--recipe-fixture`, not a production world generator.
+///
+/// # Errors
+///
+/// Returns a human-readable failure for a relative path, filesystem error, or
+/// rejected placement/save.
+pub fn write_recipe_fixture(save_path: &std::path::Path) -> Result<RecipeFixtureReport, String> {
+    if !save_path.is_absolute() {
+        return Err(format!(
+            "recipe fixture save path must be absolute, got `{}`",
+            save_path.display()
+        ));
+    }
+    if let Some(parent) = save_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create fixture parent {}: {error}", parent.display()))?;
+    }
+    let library_dir = TempDir::new("fixture-library")?;
+    let hash = write_placement_fixture(library_dir.path())?;
+
+    let mut world = ServerWorld::with_role(PLACEMENT_SMOKE_SEED, ClientRole::Mayor);
+    world
+        .set_blueprint_library(library_dir.path().to_path_buf())
+        .map_err(|error| format!("configure fixture library: {error}"))?;
+    match world.apply(&hello()) {
+        ServerMessage::Welcome { .. } => {}
+        other => return Err(format!("fixture hello was rejected: {other:?}")),
+    }
+    let mut ids = Vec::new();
+    for (x, z) in [(0.0, 0.0), (32.0, 0.0), (64.0, 0.0)] {
+        let placed = world.apply(&ClientCommand::PlaceBlueprint {
+            blueprint_hash: hash.clone(),
+            x,
+            z,
+            rotation: 0,
+        });
+        let Some(id) = placement_id(&placed) else {
+            return Err(format!("fixture placement was rejected: {placed:?}"));
+        };
+        ids.push(id);
+    }
+    let mut industry = IndustryStore::new(PLACEMENT_SMOKE_SEED);
+    industry
+        .add_workshop_site(ids[0], "planks")
+        .map_err(|error| format!("seed fixture workshop: {error}"))?;
+    industry
+        .add_site(ids[1], IndustryKind::Farm)
+        .map_err(|error| format!("seed fixture farm: {error}"))?;
+    world.industry = Some(industry);
+    world
+        .save_to(save_path)
+        .map_err(|error| format!("save fixture: {error}"))?;
+
+    let sites = world.industry.as_ref().map_or(0, IndustryStore::site_count);
+    let workshops = world.industry.as_ref().map_or(0, |store| {
+        store
+            .sites
+            .values()
+            .filter(|site| site.kind.is_workshop())
+            .count()
+    });
+    Ok(RecipeFixtureReport {
+        placed: world
+            .placements
+            .as_ref()
+            .map_or(0, |store| store.placements.len()),
+        sites,
+        workshops,
+        checksum: world.checksum(),
+    })
 }
 
 /// Run the deterministic authoritative workshop-recipe smoke.
@@ -435,6 +528,47 @@ pub fn run_recipe_smoke() -> Result<RecipeSmokeReport, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recipe_fixture_is_deterministic_and_loadable() {
+        let first_dir = TempDir::new("fixture-a").expect("first fixture dir");
+        let second_dir = TempDir::new("fixture-b").expect("second fixture dir");
+        let first_path = first_dir.path().join("world.json");
+        let second_path = second_dir.path().join("world.json");
+        let first = write_recipe_fixture(&first_path).expect("first fixture");
+        let second = write_recipe_fixture(&second_path).expect("second fixture");
+        assert_eq!(first, second);
+        assert_eq!(first.placed, 3);
+        assert_eq!(first.sites, 2);
+        assert_eq!(first.workshops, 1);
+        assert_eq!(first.checksum.len(), 16);
+        let first_json = std::fs::read_to_string(&first_path).expect("read first save");
+        let second_json = std::fs::read_to_string(&second_path).expect("read second save");
+        assert_eq!(first_json, second_json);
+        assert!(!first_json.contains("\"blueprint_path\": \"/"));
+        assert!(first_json.contains("\"industry\""));
+        assert!(first_json.contains("\"recipe\": \"planks\""));
+
+        let loaded = ServerWorld::load_from(&first_path).expect("load fixture");
+        assert_eq!(loaded.world.checksum(), first.checksum);
+        assert_eq!(
+            loaded.world.placements.as_ref().map(|s| s.placements.len()),
+            Some(3)
+        );
+        let industry = loaded.world.industry.as_ref().expect("industry store");
+        assert_eq!(industry.site_count(), 2);
+        assert_eq!(
+            industry
+                .site(1)
+                .and_then(core_city::industry::IndustrySite::recipe),
+            Some(core_city::Recipe::PLANKS)
+        );
+        assert_eq!(
+            industry.site(2).map(|site| site.kind),
+            Some(IndustryKind::Farm)
+        );
+        assert!(industry.site(3).is_none());
+    }
 
     #[test]
     fn recipe_smoke_is_deterministic() {
