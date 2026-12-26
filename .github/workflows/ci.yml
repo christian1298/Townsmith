@@ -362,6 +362,7 @@ jobs:
             smoke_mp_move \
             smoke_mp_recipe \
             smoke_road_width_ui \
+            smoke_mp_move_ui \
             smoke_mp_time_vote; do
             echo "== $smoke =="
             bash "./scripts/$smoke.sh" 2>&1 | tee -a "$RUNNER_TEMP/godot-smoke.log"
