@@ -10,7 +10,7 @@
 # requires identical deterministic markers on both runs.
 #
 # Success:
-#   LIVE_PACK_SELECTION status=ok checks=<n> catalog=1 invalid=1 persist=1 cancel=1 clear=1 reload=1 refuse=1 profile=1 theme=1 rtl=1 focus=1 i18n=1 readonly=1
+#   LIVE_PACK_SELECTION status=ok checks=<n> catalog=1 invalid=1 persist=1 cancel=1 clear=1 reload=1 refuse=1 profile=1 theme=1 rtl=1 focus=1 i18n=1 browser=1 readonly=1
 #   WORLD_LIVE_PACK_SELECTION_SMOKE status=ok checks=<n> mode=persisted pack=copper:age live=1 cli=0 identity=1 persisted=copper:age strict=1 checksum=<16 hex>
 #   WORLD_LIVE_PACK_SELECTION_SMOKE status=ok checks=<n> mode=cli pack=example:copper_age live=1 cli=1 identity=1 persisted=copper:age strict=1 checksum=<16 hex>
 #   WORLD_LIVE_PACK_SELECTION_SMOKE status=ok checks=<n> mode=base pack=none live=0 cli=0 identity=1 persisted=none strict=1 checksum=0000000000000000
@@ -47,7 +47,7 @@ printf '{"format_version":1,"id":"bad:pack","version":"0.1.0"}\n' >"$MODS_DIR/ba
 printf '{not json\n' >"$MODS_DIR/bad-pack/materials.json"
 PACKS_JSON="$ROOT/godot/tests/mod_manager/packs.json"
 
-UI_CONTRACT='^LIVE_PACK_SELECTION status=ok checks=[0-9]+ catalog=1 invalid=1 persist=1 cancel=1 clear=1 reload=1 refuse=1 profile=1 theme=1 rtl=1 focus=1 i18n=1 readonly=1$'
+UI_CONTRACT='^LIVE_PACK_SELECTION status=ok checks=[0-9]+ catalog=1 invalid=1 persist=1 cancel=1 clear=1 reload=1 refuse=1 profile=1 theme=1 rtl=1 focus=1 i18n=1 browser=1 readonly=1$'
 PERSISTED_CONTRACT='^WORLD_LIVE_PACK_SELECTION_SMOKE status=ok checks=[0-9]+ mode=persisted pack=copper:age live=1 cli=0 identity=1 persisted=copper:age strict=1 checksum=[0-9a-f]{16}$'
 CLI_CONTRACT='^WORLD_LIVE_PACK_SELECTION_SMOKE status=ok checks=[0-9]+ mode=cli pack=example:copper_age live=1 cli=1 identity=1 persisted=copper:age strict=1 checksum=[0-9a-f]{16}$'
 BASE_CONTRACT='^WORLD_LIVE_PACK_SELECTION_SMOKE status=ok checks=[0-9]+ mode=base pack=none live=0 cli=0 identity=1 persisted=none strict=1 checksum=0000000000000000$'

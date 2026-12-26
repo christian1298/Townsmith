@@ -331,7 +331,16 @@ func _run() -> void:
 	ring = panel.gamepad_action("ui_right")
 	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "live_cancel", "focus.right_live_cancel")
 	ring = panel.gamepad_action("ui_right")
+	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "open_browser", "focus.right_open_browser")
+	focus_ok = _focus_step(focus_ok,
+		panel.get_viewport().gui_get_focus_owner() == panel.open_browser_button(),
+		"focus.open_browser_owner")
+	focus_ok = _focus_step(focus_ok,
+		panel._focus_label.text == "Focus: Content browser", "focus.open_browser_label")
+	ring = panel.gamepad_action("ui_right")
 	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "search", "focus.wrap_search")
+	ring = panel.gamepad_action("ui_left")
+	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "open_browser", "focus.left_open_browser")
 	ring = panel.gamepad_action("ui_left")
 	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "live_cancel", "focus.left_live_cancel")
 	ring = panel.gamepad_action("ui_left")
@@ -339,6 +348,8 @@ func _run() -> void:
 	panel._set_focus("clear")
 	ring = panel.gamepad_action("ui_left")
 	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "search", "focus.left_search")
+	ring = panel.gamepad_action("ui_left")
+	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "open_browser", "focus.left_search_open_browser")
 	ring = panel.gamepad_action("ui_left")
 	focus_ok = _focus_step(focus_ok, str(ring.get("focus", "")) == "live_cancel", "focus.left_live_cancel_wrap")
 	panel._set_focus("search")

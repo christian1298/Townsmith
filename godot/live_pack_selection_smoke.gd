@@ -46,13 +46,16 @@ var _flags := {
 	"rtl": false,
 	"focus": false,
 	"i18n": false,
+	"browser": false,
 	"readonly": false,
 }
 
 
 func _ready() -> void:
 	_parse_args()
-	_run()
+	get_window().size = Vector2i(1920, 1080)
+	await get_tree().process_frame
+	await _run()
 
 
 func _parse_args() -> void:
@@ -225,6 +228,80 @@ func _run() -> void:
 		and not invalid_entry.is_empty()
 	)
 
+	# --- browser=1: launch button, helper seam, a11y, focus -------------------
+	var browser_ok := true
+	var open_btn = panel.open_browser_button()
+	browser_ok = _check(open_btn != null, "browser.button") and browser_ok
+	if open_btn != null:
+		browser_ok = _check(
+			open_btn.focus_mode == Control.FOCUS_ALL and open_btn.visible,
+			"browser.button_focusable"
+		) and browser_ok
+		browser_ok = _check(
+			open_btn.text == WorldI18n.new("en").t("base.ui.mod_live_pack.browser")
+			and not str(open_btn.tooltip_text).is_empty()
+			and not str(open_btn.tooltip_text).contains("!base.ui."),
+			"browser.button_text_tooltip"
+		) and browser_ok
+		browser_ok = _check(
+			ResourceLoader.exists("res://content_browser.tscn"),
+			"browser.scene_exists"
+		) and browser_ok
+		var launched: Array = []
+		var launch_cb = func(path: String) -> bool:
+			launched.append(path)
+			return true
+		panel.set_browser_launch_callback(launch_cb)
+		var launch_before: int = panel.browser_launch_requests()
+		open_btn.pressed.emit()
+		browser_ok = _check(
+			panel.browser_launch_requests() == launch_before + 1,
+			"browser.launch_once"
+		) and browser_ok
+		browser_ok = _check(
+			launched == ["res://content_browser.tscn"]
+			and panel.last_browser_launch() == "res://content_browser.tscn",
+			"browser.launch_target"
+		) and browser_ok
+		panel._set_focus("open_browser")
+		await _frames(1)
+		browser_ok = _check(
+			panel._focus == "open_browser"
+			and panel.get_viewport().gui_get_focus_owner() == open_btn,
+			"browser.focus_owner"
+		) and browser_ok
+		browser_ok = _check(
+			panel._focus_label.text.contains("Content browser"),
+			"browser.focus_label"
+		) and browser_ok
+		var accept_launch: Dictionary = panel.gamepad_action("ui_accept")
+		browser_ok = _check(
+			panel.browser_launch_requests() == launch_before + 2
+			and str(accept_launch.get("focus", "")) == "open_browser",
+			"browser.accept_launches"
+		) and browser_ok
+		var browser_a11y: Dictionary = panel.accessibility_snapshot()
+		var browser_entry: Dictionary = (browser_a11y["entries"] as Dictionary).get(
+			"open_browser", {}
+		)
+		browser_ok = _check(
+			str(browser_entry.get("role", "")) == "button"
+			and bool(browser_entry.get("reachable", false))
+			and not str(browser_entry.get("name", "")).is_empty()
+			and not str(browser_entry.get("description", "")).is_empty(),
+			"browser.a11y"
+		) and browser_ok
+		browser_ok = _check(panel._a11y_no_leak(browser_a11y), "browser.a11y_no_leak") and browser_ok
+		panel.set_browser_launch_callback(func(_path: String) -> bool: return false)
+		var refused_launch: bool = panel.open_content_browser()
+		browser_ok = _check(
+			not refused_launch
+			and panel.browser_launch_requests() == launch_before + 3,
+			"browser.callback_refused"
+		) and browser_ok
+		panel.set_browser_launch_callback(launch_cb)
+		panel._set_focus("list")
+
 	# --- cancel=1: stage valid then Cancel restores persisted None ------------
 	_check(panel.select_live_pack("copper:age"), "cancel.select")
 	_check(panel.live_selected_id() == "copper:age", "cancel.staged_id")
@@ -380,6 +457,8 @@ func _run() -> void:
 	rtl_ok = rtl_ok and panel._live_panel.is_layout_rtl()
 	rtl_ok = rtl_ok and panel._live_apply_button.is_layout_rtl()
 	rtl_ok = rtl_ok and panel._live_cancel_button.is_layout_rtl()
+	rtl_ok = rtl_ok and panel._open_browser_button.is_layout_rtl()
+	rtl_ok = rtl_ok and panel._open_browser_button.text_direction == Control.TEXT_DIRECTION_LTR
 	rtl_ok = rtl_ok and panel._live_preview_label.text_direction == Control.TEXT_DIRECTION_LTR
 	for row in panel._live_rows:
 		rtl_ok = rtl_ok and row.is_layout_rtl()
@@ -388,7 +467,11 @@ func _run() -> void:
 	panel.apply_direction("ltr")
 	await _frames(2)
 	_check(panel.layout_direction == Control.LAYOUT_DIRECTION_LTR, "rtl.restore")
-	_check(not panel._live_apply_button.is_layout_rtl(), "rtl.restore_button")
+	_check(
+		not panel._live_apply_button.is_layout_rtl()
+		and not panel._open_browser_button.is_layout_rtl(),
+		"rtl.restore_button"
+	)
 	_flags["rtl"] = rtl_ok and panel.layout_direction == Control.LAYOUT_DIRECTION_LTR
 
 	# --- focus=1: ring includes live rows/apply/cancel; pad selection works ---
@@ -402,6 +485,12 @@ func _run() -> void:
 	_check(panel.get_viewport().gui_get_focus_owner() == panel._live_apply_button, "focus.live_apply_owner")
 	ring = panel.gamepad_action("ui_right")
 	_check(str(ring.get("focus", "")) == "live_cancel", "focus.right_live_cancel")
+	ring = panel.gamepad_action("ui_right")
+	_check(str(ring.get("focus", "")) == "open_browser", "focus.right_open_browser")
+	_check(
+		panel.get_viewport().gui_get_focus_owner() == panel.open_browser_button(),
+		"focus.open_browser_owner"
+	)
 	ring = panel.gamepad_action("ui_right")
 	_check(str(ring.get("focus", "")) == "search", "focus.wrap_search")
 	panel._set_focus("live_pack")
@@ -425,6 +514,7 @@ func _run() -> void:
 
 	# --- i18n=1: EN/DE labels differ; no key leaks; pseudo a11y bounds --------
 	var en_title: String = str(panel._live_title.text)
+	var en_browser_text: String = str(panel._open_browser_button.text)
 	panel.set_locale("de")
 	await _frames(2)
 	var de_title: String = str(panel._live_title.text)
@@ -432,6 +522,8 @@ func _run() -> void:
 	i18n_ok = i18n_ok and panel._live_apply_button.text.contains("Live-Paket")
 	i18n_ok = i18n_ok and panel._live_preview_label.text.contains("Basisinhalt")
 	i18n_ok = i18n_ok and _row_texts(panel)[2].contains("Definitionen")
+	i18n_ok = i18n_ok and panel._open_browser_button.text.contains("Inhaltsbrowser")
+	i18n_ok = i18n_ok and str(panel._open_browser_button.text) != en_browser_text
 	_check(i18n_ok, "i18n.de_labels")
 	panel.set_locale("en")
 	await _frames(2)
@@ -451,6 +543,8 @@ func _run() -> void:
 		"a11y.preview", "a11y.applied", "a11y.apply", "a11y.apply_desc",
 		"a11y.cancel", "a11y.cancel_desc", "a11y.status",
 		"focus.live_pack", "focus.live_apply", "focus.live_cancel",
+		"browser", "browser_tooltip", "browser_a11y_name", "browser_a11y_desc",
+		"focus.browser",
 	]
 	var raw_i18n := WorldI18n.new("en")
 	for short in keys:
@@ -469,11 +563,55 @@ func _run() -> void:
 		var row_desc := str((row as Dictionary).get("description", ""))
 		pseudo_ok = pseudo_ok and not row_name.is_empty() and not row_name.contains("!base.ui.")
 		pseudo_ok = pseudo_ok and row_name.length() <= 200 and row_desc.length() <= 200
+	var pseudo_browser_entry: Dictionary = (pseudo_snap["entries"] as Dictionary).get(
+		"open_browser", {}
+	)
+	pseudo_ok = pseudo_ok and not str(pseudo_browser_entry.get("name", "")).is_empty()
+	pseudo_ok = pseudo_ok and not str(pseudo_browser_entry.get("description", "")).is_empty()
+	pseudo_ok = pseudo_ok and not str(panel._open_browser_button.text).contains("!base.ui.")
 	_check(pseudo_ok, "i18n.pseudo_bounds")
 	panel._i18n.set_override_table({})
 	panel.set_locale("en")
 	await _frames(2)
 	_flags["i18n"] = i18n_ok and pseudo_ok
+
+	# --- browser=1: 200% layout fit for the launch action row ----------------
+	var original_scale := float(get_window().content_scale_factor)
+	var original_size := get_window().size
+	get_window().size = Vector2i(1920, 1080)
+	await _frames(1)
+	MenuSettings.apply_ui_scale(2.0)
+	await _frames(3)
+	var layout_vp: Vector2 = get_viewport().get_visible_rect().size
+	panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+	panel.position = Vector2.ZERO
+	panel.size = layout_vp
+	await _frames(2)
+	var layout_200_ok := layout_vp.is_equal_approx(Vector2(960.0, 540.0))
+	var actions_rect: Rect2 = _panel_rect(panel._live_actions)
+	layout_200_ok = layout_200_ok and actions_rect.size.x > 0.0 \
+		and actions_rect.position.x >= -1.0 and actions_rect.end.x <= layout_vp.x + 1.0
+	for live_button in [
+		panel._live_apply_button, panel._live_cancel_button,
+		panel._open_browser_button,
+	]:
+		var button_rect: Rect2 = _panel_rect(live_button)
+		layout_200_ok = layout_200_ok and live_button.is_visible_in_tree() \
+			and button_rect.size.x > 0.0 and button_rect.size.y >= 18.0 \
+			and button_rect.position.x >= -1.0 and button_rect.end.x <= layout_vp.x + 1.0
+	panel._set_focus("open_browser")
+	await _frames(1)
+	layout_200_ok = layout_200_ok \
+		and panel._focus == "open_browser" \
+		and panel.get_viewport().gui_get_focus_owner() == panel.open_browser_button()
+	panel._set_focus("list")
+	MenuSettings.apply_ui_scale(original_scale)
+	get_window().size = original_size
+	await _frames(3)
+	panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	await _frames(1)
+	browser_ok = _check(layout_200_ok, "browser.layout_200") and browser_ok
+	_flags["browser"] = browser_ok
 
 	# --- readonly=1: no world save or mods.cfg; final persisted pack valid ----
 	var readonly_ok: bool = not _file_exists(_cfg)
@@ -490,6 +628,12 @@ func _run() -> void:
 	_report()
 
 
+func _panel_rect(control) -> Rect2:
+	if control == null or not (control is Control) or not is_instance_valid(control):
+		return Rect2()
+	return (control as Control).get_global_rect()
+
+
 func _report() -> void:
 	var flags_ok := true
 	for key in _flags:
@@ -498,7 +642,7 @@ func _report() -> void:
 	var line: String = "LIVE_PACK_SELECTION status=%s checks=%d" % [status, _checks]
 	for key in [
 		"catalog", "invalid", "persist", "cancel", "clear", "reload", "refuse",
-		"profile", "theme", "rtl", "focus", "i18n", "readonly",
+		"profile", "theme", "rtl", "focus", "i18n", "browser", "readonly",
 	]:
 		line += " %s=%d" % [key, 1 if bool(_flags[key]) else 0]
 	print(line)

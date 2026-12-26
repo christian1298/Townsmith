@@ -500,7 +500,7 @@ func _run() -> void:
 		"focus.shift_tab_copy") and focus_ok
 	panel._set_focus("search")
 	panel._unhandled_input(_key_event(KEY_TAB, false, true))
-	focus_ok = _check(panel._focus == "live_cancel", "focus.search_shift_tab_wrap") and focus_ok
+	focus_ok = _check(panel._focus == "open_browser", "focus.search_shift_tab_wrap") and focus_ok
 	# Enter, Space, and gamepad A activate the focused detail action.
 	panel._set_focus("copy")
 	var enter_before: int = panel.copy_requests()

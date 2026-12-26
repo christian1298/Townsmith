@@ -51,7 +51,7 @@ EMPTY_SOURCE='^MOD_MANAGER_SOURCE source=fixture packs=0$'
 MAIN_CONTRACT='^MOD_MANAGER status=ok packs=2 order=copper:age,example:copper_age errors=0$'
 ERROR_CONTRACT='^MOD_MANAGER status=ok packs=1 order=example:copper_age errors=1$'
 EMPTY_CONTRACT='^MOD_MANAGER_EMPTY status=ok$'
-A11Y_CONTRACT='^MOD_MANAGER_A11Y status=ok checks=34$'
+A11Y_CONTRACT='^MOD_MANAGER_A11Y status=ok checks=36$'
 GAMEPAD_CONTRACT='^MOD_MANAGER_GAMEPAD status=ok checks=10$'
 
 run_manager() {
