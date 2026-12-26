@@ -974,3 +974,98 @@ Runs vary only in the `timings_ms` line; each reported identical markers.
 above and exits 2 on usage errors. The existing `runtime_content` benchmark is
 untouched and its smoke still reports
 `packs=16 definitions=96 checksum=9d2cfc0d0cf0199d067f1422a31c4af1249fb46d42057a8a0c28bc19ef9962df`.
+
+## Land-value per-cell and cached state (2026-12-26)
+
+`cargo run --release -p townsmith-bench --bin land_value_cell` measures the
+read-only `land_value_cell(seed, cell_x, cell_z)` query equivalent and full
+cached land-value refresh/state derivation over one deterministic fixture using
+only the public `core_city` surface (no Godot bridge or server). The fixture
+builds `--placements` placements on a 12 m grid with 8 m footprints (every
+fifth completed placement is an industrial `base:workshop`, the rest are
+residential `base:cottage`; every 17th placement stays incomplete so filtering
+is exercised; deterministic worn conditions decay against a 30-day simulated
+economy clock). It also includes operational school/clinic/fire/police and
+water/power sites on a coarse grid with mixed tiers, painted park/residential/
+industrial zone cells, road segments, three settlements (Alpha and Beta carry
+tracked covered crime states with rates 0.35 / 0.60; Gamma stays untracked for
+the police-coverage fallback), and the corresponding crime store.
+
+- **Per-cell pass:** `--cells` deterministic whole-metre samples split across
+  completed placement centres, guaranteed open ground between placements, and a
+  coarse world grid. Each sample computes the exact bridge-equivalent signal
+  path (completed-placement occupancy and live condition, operational service
+  and utility coverage, 64 m park share, tracked crime safety and final policy
+  penalty, nearest completed industry proximity, road noise), folds the
+  bridge's per-cell FNV-1a checksum into the pass checksum, and records narrow
+  counters. Every sampled placement centre is independently verified against
+  the cached row fields: score bits, all 11 signals, tracked-crime policy, and
+  residential/business monthly rents (`center_parity`/`open_ground_parity`
+  counts, `signals_parity=1`, `rents_parity=1`). Open-ground samples verify
+  `placement_id` is absent and condition stays pristine.
+- **State refresh/state pass:** each measured state run creates a fresh
+  `LandValueStore`, runs the bridge-equivalent completed-placement filter,
+  industry-center build, signal collection, stale removal, and
+  `set_placement` updates (`refresh_ms`), then derives the crime-penalized
+  cached rows, totals, and `LandValueStore::checksum()` equivalent to
+  `land_value_state()` (`state_ms`, row count and checksum in the marker).
+- **Read-only verification:** placement, road, construction, economy, service,
+  utility, zone, settlement, and crime checksums are captured before the run
+  and must be byte-identical after every cell pass and state refresh; the
+  baseline cached land-value store checksum/rows must also be unchanged
+  (`readonly=1`). Invalid query cases mirror the bridge's `invalid_seed`,
+  `invalid_coordinate`, and `coordinate_out_of_range` rejection
+  (`invalid_queries=6`) without mutating stores.
+
+The per-cell equivalent scans completed placements for each sampled cell, so
+the default 20,000 placements × 1,000 sampled cells is 20M placement checks per
+pass; 200,000 sampled cells at that fixture size would take roughly 130 s per
+pass, so the default keeps a release run near 2.5 s. `--placements N`,
+`--cells N`, and `--runs N` override the defaults (strict parsing, bounded
+caps, bad args exit 2). Timings are median wall-clock samples from this machine
+on a separate `timings_ms` line and are not a CI threshold; the
+`LAND_VALUE_CELL_BENCH` marker contains only deterministic counters, parity
+flags, and checksums. `--smoke` pins the smoke cell/state/derived checksums
+below.
+
+```bash
+cargo run --release -p townsmith-bench --bin land_value_cell -- --smoke
+cargo run --release -p townsmith-bench --bin land_value_cell
+```
+
+**Smoke** (`--smoke`, 2,048 placements / 192 sampled cells / 3 runs, Ryzen 9
+7950X release build, rustc 1.99.0, 2026-12-26): `timings_ms` were
+`cell_ms=6.5301 ns_per_cell=34010.74 refresh_ms=1.9372
+refresh_ns_per_row=1004.8 state_ms=2.0678 state_ns_per_row=1072.5`; two runs
+produced identical deterministic markers:
+
+```text
+LAND_VALUE_CELL_BENCH placements=2048 completed=1928 incomplete=120 roads=40 services=64 utilities=32 zone_cells=102 settlements=3 cells=192 runs=3 sample_centers=64 sample_open=64 sample_grid=64 occupied_cells=68 open_ground_cells=124 center_parity=64 open_ground_parity=64 signals_parity=1 rents_parity=1 tracked_crime_cells=80 untracked_crime_cells=112 penalized_cells=80 industry_cells=144 road_noise_cells=144 park_cells=138 worn_cells=68 invalid_queries=6 cell_checksum=0x14c89240ef85e44c state_rows=1928 land_value_total=3528.652 rent_total=3075167.500 land_value_checksum=0x4c4f321c5d84ff67 state_derived_checksum=0xae00e65bebeb8714 placement_checksum=0xed4151280eb4898a road_checksum=0xc45d2de17cf6da82 construction_checksum=0x272ec4e864d091d4 economy_checksum=0x4654cd13360679c3 services_checksum=0x2ebf95bdc7ab3397 utilities_checksum=0xe13860a8f0a68162 zones_checksum=0xcf6970d77ed93554 settlements_checksum=0xc4c0e8b899a371ac crime_checksum=0x3f4996e77b923045 parity=1 readonly=1 status=ok
+```
+
+**Release** (defaults: 20,000 placements / 1,000 sampled cells / 3 runs; three
+separate process invocations on the same Ryzen 9 7950X / rustc 1.99.0,
+2026-12-26). The timings below are median per-invocation medians and are
+machine-local samples, not CI thresholds:
+
+| Phase | Work | Median ms (3 invocations) | Per-item |
+|---|---:|---:|---:|
+| per-cell query pass | 1,000 cells (20M placement scans) | 687.308–692.859 | 687,308–692,859 ns/cell |
+| full cached refresh | 18,824 completed rows | 117.932–118.256 | 6,265–6,282 ns/row |
+| state rows/totals/checksum | 18,824 derived rows | 18.438–18.573 | 980–987 ns/row |
+
+All three invocations reported the following identical deterministic marker and
+only differed in the `timings_ms` line:
+
+```text
+LAND_VALUE_CELL_BENCH placements=20000 completed=18824 incomplete=1176 roads=72 services=64 utilities=32 zone_cells=985 settlements=3 cells=1000 runs=3 sample_centers=334 sample_open=333 sample_grid=333 occupied_cells=437 open_ground_cells=563 center_parity=334 open_ground_parity=333 signals_parity=1 rents_parity=1 tracked_crime_cells=486 untracked_crime_cells=514 penalized_cells=486 industry_cells=892 road_noise_cells=844 park_cells=890 worn_cells=437 invalid_queries=6 cell_checksum=0xcefa3c0370a49fa5 state_rows=18824 land_value_total=27990.076 rent_total=24557515.171 land_value_checksum=0x5e69d01ff8ac8308 state_derived_checksum=0x8833f9ecfbc11121 placement_checksum=0xc951198613e97153 road_checksum=0x66b806327246bc7c construction_checksum=0x8649e4577a67e354 economy_checksum=0x4654cd13360679c3 services_checksum=0x90e800883697f9a3 utilities_checksum=0xcd10aac8f0c20398 zones_checksum=0xe038394b1f8f28e9 settlements_checksum=0x7dbe2fa25b156a7f crime_checksum=0x3f4996e77b923045 parity=1 readonly=1 status=ok
+```
+
+The existing `runtime_content`, `content_definitions`, and
+`placement_queries --smoke` benches still report their pinned smoke identities
+(`runtime_content`: `packs=16 definitions=96
+checksum=9d2cfc0d0cf0199d067f1422a31c4af1249fb46d42057a8a0c28bc19ef9962df`;
+`content_definitions`: `definitions=96 parity=1
+documents_checksum=blake3:de887c0805db5ae2d090c98cd8848aa7d193bcd83fcdab17d21e4a9ac0050b7e`;
+`placement_queries`: `placements=10000 checksum_parity=1
+selected_checksum=860029f6f3f321b3`).

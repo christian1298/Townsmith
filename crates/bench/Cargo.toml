@@ -76,6 +76,10 @@ name = "content_definitions"
 path = "src/bin/content_definitions.rs"
 
 [[bin]]
+name = "land_value_cell"
+path = "src/bin/land_value_cell.rs"
+
+[[bin]]
 name = "soak"
 path = "src/bin/soak.rs"
 
