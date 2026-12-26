@@ -74,6 +74,7 @@ const EventMarkers = preload("res://event_markers.gd")
 const LandValuePanel = preload("res://land_value_panel.gd")
 const LandValueOverlay = preload("res://land_value_overlay.gd")
 const LandValueHeatmap = preload("res://land_value_heatmap.gd")
+const LandValueInspector = preload("res://land_value_inspector.gd")
 const ToastCenter = preload("res://toast_center.gd")
 const ToastA11y = preload("res://toast_a11y.gd")
 const SettlementScreenScene = preload("res://settlement_screen.tscn")
@@ -1218,6 +1219,9 @@ var land_value_overlay_visible := false
 var land_value_overlay_refresh_accum := 0.0
 var land_value_overlay_button: Button
 var land_value_overlay_mode_button: Button
+## Read-only per-cell hover/click inspector for the F7 Land value layer and
+## the standalone land-value overlay. Owns no store/save mutation.
+var land_value_inspector
 ## Deterministic per-name refresh counters for the headless UI perf guard.
 ## Counting calls only (never wall-clock timing) keeps the hot-path contract
 ## testable without changing any cadence or simulation behavior.
@@ -2087,6 +2091,8 @@ func _process(delta: float) -> void:
 			_refresh_land_value_overlay()
 	else:
 		land_value_overlay_refresh_accum = 0.0
+	if land_value_inspector != null:
+		_step_land_value_inspector(delta)
 	if materialization_visible:
 		if selected_id != materialization_selected_key:
 			_rebuild_materialization()
@@ -3357,6 +3363,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if _cancel_pedestrian():
 				return
+			if _close_pinned_land_value_inspector():
+				return
 			if _close_land_value_overlay():
 				return
 			if _dismiss_service_coverage():
@@ -3600,6 +3608,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			if event.shift_pressed and not event.ctrl_pressed \
 					and not event.alt_pressed and event.physical_keycode == KEY_V:
 				_toggle_land_value_overlay()
+				return
+			# Plain B closes a pinned land-value inspector cell before the
+			# overlay/starter chain.
+			if land_value_inspector != null and land_value_inspector.has_pin() \
+					and event.physical_keycode == KEY_B \
+					and not event.shift_pressed and not event.ctrl_pressed:
+				_close_pinned_land_value_inspector()
 				return
 			# Plain B closes the overlay before the starter cycle or any other
 			# build action runs; other cards still own B first.
@@ -3902,6 +3917,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				KEY_F9:
 					_load_world()
 	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT \
+				and _land_value_inspector_pointer_click(event.position, first_click_guard):
+			return
 		if mode == "mayor" and event.button_index == MOUSE_BUTTON_RIGHT:
 			if pedestrian_tool != null and pedestrian_tool.is_armed():
 				_cancel_pedestrian()
@@ -4780,6 +4798,8 @@ func _apply_hud_theme(force := false) -> void:
 		modal_label.add_theme_color_override("font_color", _hud_tone(_modal_tone))
 	if time_controls != null and is_instance_valid(time_controls):
 		time_controls.apply_theme()
+	if land_value_inspector != null and is_instance_valid(land_value_inspector):
+		land_value_inspector.apply_theme()
 	if minimap != null and is_instance_valid(minimap):
 		minimap.apply_theme()
 
@@ -5576,6 +5596,7 @@ func _setup_ui() -> void:
 	_setup_events_panel(hud_root)
 	_setup_achievements(hud_root)
 	_setup_land_value_panel(hud_root)
+	_setup_land_value_inspector(hud_root)
 	_setup_build_catalog(hud_root)
 	_setup_locate_building(hud_root)
 	_setup_research_ui(hud_root)
@@ -5699,6 +5720,8 @@ func _apply_ui_direction() -> void:
 		if overlay != null and is_instance_valid(overlay) \
 				and overlay.has_method("apply_direction"):
 			overlay.apply_direction(direction)
+	if land_value_inspector != null and is_instance_valid(land_value_inspector):
+		land_value_inspector.apply_direction(direction)
 
 
 ## Photo mode owns its own CanvasLayer and a11y live region (docs/102 §4). The
@@ -6269,6 +6292,234 @@ func events_snapshot() -> Dictionary:
 	}
 
 
+## Read-only per-cell land-value hover/click inspector owned by the world.
+## Sits above the HUD and is hidden/restored with the other photo HUD items.
+func _setup_land_value_inspector(layer: Control) -> void:
+	land_value_inspector = LandValueInspector.new()
+	land_value_inspector.name = "LandValueInspector"
+	layer.add_child(land_value_inspector)
+	land_value_inspector.configure(i18n, core, SEED)
+	land_value_inspector.closed.connect(_on_land_value_inspector_closed)
+	land_value_inspector.set_active(false)
+
+
+func _on_land_value_inspector_closed() -> void:
+	if _focus_owner_ok():
+		return
+	if _build_pad != null and is_instance_valid(_build_pad) \
+			and _build_pad.is_visible_in_tree():
+		_build_pad.grab_focus()
+	else:
+		_ensure_focus_owner()
+
+
+func _land_value_inspector_overlay_active() -> bool:
+	return land_value_overlay_visible \
+		or (heatmap_visible and heatmap_metric == "land_value")
+
+
+func _sync_land_value_inspector() -> void:
+	if land_value_inspector == null or not is_instance_valid(land_value_inspector):
+		return
+	var active: bool = _land_value_inspector_overlay_active()
+	if active and core != null:
+		land_value_inspector.set_core(core)
+	land_value_inspector.set_active(active)
+
+
+## Blocking modal/pause/photo state; the inspector ignores pointer input and
+## clears any unpinned preview while any of these owns the screen.
+func _land_value_inspector_input_blocked() -> bool:
+	if not _land_value_inspector_overlay_active():
+		return true
+	if photo_mode != null and photo_mode.is_active():
+		return true
+	if get_tree() != null and get_tree().paused:
+		return true
+	if pause_menu != null and pause_menu.is_open():
+		return true
+	if controls_help != null and controls_help.is_open():
+		return true
+	if _local_content_mismatch_open():
+		return true
+	if settlement_screen_visible or settlement_rename_visible:
+		return true
+	if events_panel != null and events_panel.is_open():
+		return true
+	if achievements_panel != null and achievements_panel.is_open():
+		return true
+	if data_table != null and data_table.is_open():
+		return true
+	if land_value_panel != null and land_value_panel.is_open():
+		return true
+	if district_policy_panel != null and district_policy_panel.is_open():
+		return true
+	if research_panel != null and research_panel.is_open():
+		return true
+	if build_catalog != null and build_catalog.is_open():
+		return true
+	if locate_panel != null and locate_panel.is_open():
+		return true
+	if bus_line_editor != null and bus_line_editor.is_open():
+		return true
+	if photo_gallery != null and photo_gallery.is_open() \
+			and photo_mode != null and photo_mode.is_active():
+		return true
+	return false
+
+
+func _land_value_inspector_tool_busy() -> bool:
+	if mode != "mayor":
+		return true
+	if zone_mode or road_mode or bus_mode or bulldoze_mode or lot_mode or stamp_mode:
+		return true
+	if pedestrian_tool != null and pedestrian_tool.is_armed():
+		return true
+	if terraform_tool != null and terraform_tool.is_armed():
+		return true
+	if building_move != null and building_move.is_armed():
+		return true
+	return false
+
+
+## True when `screen` lies over any visible blocking HUD control. Curated by
+## mouse_filter STOP so read-only labels and pass-through strips never block.
+func _land_value_inspector_pointer_over_ui(screen: Vector2) -> bool:
+	if hud_root == null or not is_instance_valid(hud_root):
+		return false
+	return _control_blocks_pointer(hud_root, screen)
+
+
+func _control_blocks_pointer(node: Node, screen: Vector2) -> bool:
+	if node is Control:
+		var control := node as Control
+		if not control.is_visible_in_tree():
+			return false
+		if control.mouse_filter == Control.MOUSE_FILTER_STOP \
+				and control.get_global_rect().has_point(screen):
+			return true
+	for child in node.get_children():
+		if _control_blocks_pointer(child, screen):
+			return true
+	return false
+
+
+## Whole-metre ground point under `screen`, or INF when the ray misses terrain.
+func _land_value_ground_point(screen: Vector2) -> Vector2:
+	if camera == null or core == null:
+		return Vector2(INF, INF)
+	var origin := camera.project_ray_origin(screen)
+	var direction := camera.project_ray_normal(screen).normalized()
+	for distance in range(0, 600, 2):
+		var point := origin + direction * float(distance)
+		var height: float = core.world_height_at(SEED, point.x, point.z)
+		if height >= 0.0 and point.y <= height + 0.5:
+			return Vector2(point.x, point.z)
+	return Vector2(INF, INF)
+
+
+## Resolve the whole-metre cell under `screen`; an existing placement uses its
+## own rounded centre so the bridge reports that placement.
+func _land_value_inspector_screen_cell(screen: Vector2) -> Dictionary:
+	if camera == null or core == null:
+		return {"valid": false}
+	var placement_id := _pick_placement_at(screen)
+	if placement_id >= 0:
+		var placement: Dictionary = _placement_by_id(placement_id)
+		var center = placement.get("center", PackedFloat32Array())
+		if center is PackedFloat32Array and (center as PackedFloat32Array).size() >= 3:
+			var cx := float(center[0])
+			var cz := float(center[2])
+			if is_finite(cx) and is_finite(cz):
+				var cxi := roundi(cx)
+				var czi := roundi(cz)
+				if absi(cxi) <= 1000000 and absi(czi) <= 1000000:
+					return {
+						"valid": true,
+						"cell": Vector2i(cxi, czi),
+						"placement_id": placement_id,
+					}
+	var point := _land_value_ground_point(screen)
+	if not is_finite(point.x) or not is_finite(point.y):
+		return {"valid": false}
+	var cell := Vector2i(roundi(point.x), roundi(point.y))
+	if absi(cell.x) > 1000000 or absi(cell.y) > 1000000:
+		return {"valid": false}
+	return {"valid": true, "cell": cell, "placement_id": -1}
+
+
+func _land_value_inspector_pointer_motion(screen: Vector2) -> bool:
+	if land_value_inspector == null or not is_instance_valid(land_value_inspector):
+		return false
+	_sync_land_value_inspector()
+	if _land_value_inspector_input_blocked() or _land_value_inspector_tool_busy():
+		land_value_inspector.clear_hover()
+		return false
+	if land_value_inspector.panel_contains_screen(screen):
+		return false
+	if _land_value_inspector_pointer_over_ui(screen):
+		land_value_inspector.clear_hover()
+		return false
+	var hit: Dictionary = _land_value_inspector_screen_cell(screen)
+	if not bool(hit.get("valid", false)):
+		land_value_inspector.clear_hover()
+		return false
+	land_value_inspector.request_hover(hit.get("cell", Vector2i.ZERO), screen)
+	return true
+
+
+func _land_value_inspector_pointer_click(screen: Vector2, guard: bool = false) -> bool:
+	if guard or land_value_inspector == null \
+			or not is_instance_valid(land_value_inspector):
+		return false
+	_sync_land_value_inspector()
+	if _land_value_inspector_input_blocked() or _land_value_inspector_tool_busy():
+		return false
+	if _land_value_inspector_pointer_over_ui(screen):
+		return false
+	var hit: Dictionary = _land_value_inspector_screen_cell(screen)
+	if not bool(hit.get("valid", false)):
+		return false
+	land_value_inspector.click_cell(hit.get("cell", Vector2i.ZERO), screen)
+	return true
+
+
+func _step_land_value_inspector(delta: float) -> void:
+	if land_value_inspector == null or not is_instance_valid(land_value_inspector):
+		return
+	_sync_land_value_inspector()
+	if not _land_value_inspector_overlay_active():
+		return
+	if _land_value_inspector_input_blocked() or _land_value_inspector_tool_busy():
+		land_value_inspector.clear_hover()
+		return
+	if core != null:
+		land_value_inspector.set_core(core)
+	land_value_inspector.step(delta)
+
+
+func _close_pinned_land_value_inspector() -> bool:
+	if land_value_inspector == null or not is_instance_valid(land_value_inspector):
+		return false
+	if not land_value_inspector.has_pin():
+		return false
+	land_value_inspector.close()
+	if not _focus_owner_ok():
+		if _build_pad != null and is_instance_valid(_build_pad) \
+				and _build_pad.is_visible_in_tree():
+			_build_pad.grab_focus()
+		else:
+			_ensure_focus_owner()
+	return true
+
+
+## Read-only inspector state/counters for the smoke contract. Never mutates.
+func land_value_inspector_snapshot() -> Dictionary:
+	if land_value_inspector == null or not is_instance_valid(land_value_inspector):
+		return {}
+	return land_value_inspector.snapshot()
+
+
 ## Land value and rent panel (Ctrl+V). Presentation-only: the world ticks the
 ## bridge once per second while the panel is open, joins placements to
 ## settlements once per open, and owns the optional drop-band toast.
@@ -6388,6 +6639,7 @@ func _toggle_land_value_overlay() -> bool:
 	_refresh_land_value_overlay()
 	land_value_overlay.announce_event("opened")
 	_refresh_land_value_overlay_buttons()
+	_sync_land_value_inspector()
 	_update_hud()
 	return true
 
@@ -6400,6 +6652,7 @@ func _close_land_value_overlay() -> bool:
 	land_value_overlay.set_overlay_visible(false)
 	land_value_overlay.announce_event("closed")
 	_refresh_land_value_overlay_buttons()
+	_sync_land_value_inspector()
 	var owner: Control = null
 	if is_inside_tree() and get_viewport() != null:
 		owner = get_viewport().gui_get_focus_owner()
@@ -6726,6 +6979,8 @@ func _reset_land_value_state() -> void:
 	_land_value_band_last.clear()
 	_land_value_band_announced.clear()
 	_reset_land_value_overlay()
+	if land_value_inspector != null:
+		land_value_inspector.reset_all()
 
 
 func _reset_land_value_overlay() -> void:
@@ -7620,6 +7875,7 @@ func _photo_hud_items() -> Array:
 		land_value_panel,
 		land_value_overlay_button,
 		land_value_overlay_mode_button,
+		land_value_inspector,
 		heatmap_button,
 		heatmap_metric_button,
 		pedestrian_chip,
@@ -8773,6 +9029,8 @@ func _input(event: InputEvent) -> void:
 			_open_photo_gallery()
 			get_viewport().set_input_as_handled()
 			return
+	if event is InputEventMouseMotion:
+		_land_value_inspector_pointer_motion((event as InputEventMouseMotion).position)
 	if event is InputEventMouseMotion and bus_mode and bus_drag_active \
 			and not (pause_menu != null and pause_menu.is_open()) \
 			and not (controls_help != null and controls_help.is_open()):
@@ -9028,8 +9286,11 @@ func _dispatch_gamepad(action: String) -> bool:
 			return _pedestrian_pad_accept()
 	if terraform_tool != null and terraform_tool.is_armed() and action == "ui_cancel":
 		return _cancel_terraform()
-	# B dismisses the land-value and coverage overlays first, mirroring the Esc
-	# chain, then closes the F7 heatmap.
+	# B dismisses a pinned land-value inspector cell first, then the
+	# land-value and coverage overlays, mirroring the Esc chain.
+	if land_value_inspector != null and land_value_inspector.has_pin() \
+			and action == "ui_cancel":
+		return _close_pinned_land_value_inspector()
 	if land_value_overlay_visible and action == "ui_cancel":
 		return _close_land_value_overlay()
 	if service_coverage_visible and action == "ui_cancel":
@@ -10875,6 +11136,7 @@ func _cycle_heatmap_metric() -> String:
 	heatmap_refresh_accum = 0.0
 	_invalidate_land_value_cell_cache()
 	_refresh_heatmap()
+	_sync_land_value_inspector()
 	_update_hud()
 	return heatmap_metric
 
@@ -11476,6 +11738,7 @@ func _toggle_heatmap() -> bool:
 	_invalidate_land_value_cell_cache()
 	_refresh_heatmap()
 	_refresh_heatmap_buttons()
+	_sync_land_value_inspector()
 	_update_hud()
 	return heatmap_visible
 
@@ -11489,6 +11752,7 @@ func _close_heatmap() -> bool:
 	heatmap_refresh_accum = 0.0
 	_clear_heatmap()
 	_refresh_heatmap_buttons()
+	_sync_land_value_inspector()
 	var owner: Control = null
 	if is_inside_tree() and get_viewport() != null:
 		owner = get_viewport().gui_get_focus_owner()
