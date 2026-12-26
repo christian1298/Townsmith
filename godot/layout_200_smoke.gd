@@ -23,11 +23,17 @@ extends Node
 ##   LAYOUT_200_DISTRICT status=ok checks=N stacked=1 list=1 detail=1 en=1 \
 ##     de=1 pseudo=1
 ##   LAYOUT_200_MENU status=ok buttons=N focus=quit scroll=1
+##   LAYOUT_200_WAVE106 status=ok panels=4 checks=N en=1 de=1 pseudo=1 \
+##     focus=1 actions=1 overflow=0
 
 const WorldScene = preload("res://world_placement.tscn")
 const DistrictPanelScene = preload("res://district_panel.tscn")
 const MainMenuScene = preload("res://main_menu.tscn")
 const MenuSettings = preload("res://menu_settings.gd")
+const ContentBrowserScene = preload("res://content_browser.tscn")
+const RecipeUIPanel = preload("res://recipe_ui_panel.gd")
+const RoadWidthUIPanel = preload("res://road_width_ui_panel.gd")
+const MoveUIPanel = preload("res://mp_move_ui_panel.gd")
 
 const VIEWPORT := Vector2i(1920, 1080)
 ## 1920x1080 at 200% is a 960x540 logical viewport.
@@ -66,6 +72,12 @@ var _panel_phase := {"en": true, "de": true, "pseudo": true}
 var _panel_flags := {
 	"scroll": true, "focus": true, "actions": true, "footers": true,
 	"restore": false,
+}
+var _wave106_checks := 0
+var _wave106_problem_count := 0
+var _wave106_flags := {
+	"en": true, "de": true, "pseudo": true, "focus": true,
+	"actions": true, "overflow": true,
 }
 
 
@@ -152,6 +164,21 @@ func _run() -> void:
 		_flag_of(bool(district.get("pseudo", false))),
 	])
 
+	# Wave 106 screens at the same 200% scale: the read-only content browser
+	# with a seeded live pack and the three multiplayer debug panels.
+	var wave106_ok := await _audit_wave106_ui()
+	_results["wave106"] = wave106_ok
+	print("LAYOUT_200_WAVE106 status=%s panels=4 checks=%d en=%s de=%s pseudo=%s focus=%s actions=%s overflow=%s" % [
+		"ok" if wave106_ok else "layout",
+		_wave106_checks,
+		_flag_of(bool(_wave106_flags.get("en", false))),
+		_flag_of(bool(_wave106_flags.get("de", false))),
+		_flag_of(bool(_wave106_flags.get("pseudo", false))),
+		_flag_of(bool(_wave106_flags.get("focus", false))),
+		_flag_of(bool(_wave106_flags.get("actions", false))),
+		"0" if bool(_wave106_flags.get("overflow", false)) else "1",
+	])
+
 	# Main menu at the same 200% scale: every button reachable in the menu
 	# scroll and the focus chain able to reach Quit.
 	_results["menu"] = await _audit_main_menu()
@@ -181,9 +208,9 @@ func _run() -> void:
 	else:
 		readonly = not FileAccess.file_exists(_save_path)
 
-	var world_clean := viewport_ok and readonly and restore_ok
+	var world_clean := viewport_ok and readonly and restore_ok and wave106_ok
 	for key in _results:
-		if key != "menu":
+		if key != "menu" and key != "wave106":
 			world_clean = world_clean and bool(_results[key])
 	var panel_status := "ok" if _panel_clean() else "layout"
 	print("LAYOUT_200_PANELS status=%s panels=%d checks=%d en=%s de=%s pseudo=%s scroll=%s focus=%s actions=%s footers=%s restore=%s overflow=%d" % [
@@ -239,6 +266,360 @@ func _audit_main_menu() -> bool:
 	])
 	if not ok:
 		printerr("LAYOUT_200_MENU_PROBLEM %s" % problem)
+	return ok
+
+
+## Wave 106 200% audit: the standalone content browser (with the committed
+## copper:age live pack seeded in-process and cleared afterwards) and the three
+## multiplayer debug panels mounted from their real scripts at the same
+## top-right anchor the client uses. Checks every phase in EN/DE/pseudo for
+## viewport/container fit, wrapped-label clipping, tiny hit targets, focusable
+## action reachability, and no horizontal overflow.
+func _audit_wave106_ui() -> bool:
+	_wave106_checks = 0
+	_wave106_problem_count = 0
+	_wave106_flags = {
+		"en": true, "de": true, "pseudo": true, "focus": true,
+		"actions": true, "overflow": true,
+	}
+	var viewport := get_viewport().get_visible_rect()
+	var ok := viewport.size.is_equal_approx(LOGICAL_VIEWPORT)
+	_wave_expect(ok, "viewport=%s" % str(viewport.size))
+
+	var browser = ContentBrowserScene.instantiate()
+	browser.configure({"page_size": 3})
+	add_child(browser)
+	await _frames(2)
+	browser.set_locale("en")
+	var repo := ProjectSettings.globalize_path("res://").path_join("..").simplify_path()
+	var mods_dir := repo.path_join("content/mods")
+	var seeded := false
+	if browser._core != null:
+		var parsed = JSON.parse_string(str(browser._core.load_live_content(mods_dir, "copper:age")))
+		seeded = parsed is Dictionary and str(parsed.get("status", "")) == "ok"
+	_wave_expect(browser._core != null and seeded, "content_browser.seed_live")
+	browser.refresh()
+	await _frames(2)
+
+	var recipe := RecipeUIPanel.new()
+	recipe.name = "RecipeUIPanel"
+	add_child(recipe)
+	_anchor_mp_panel(recipe)
+	await _frames(1)
+	var road := RoadWidthUIPanel.new()
+	road.name = "RoadWidthUIPanel"
+	add_child(road)
+	_anchor_mp_panel(road)
+	await _frames(1)
+	var move := MoveUIPanel.new()
+	move.name = "MoveUIPanel"
+	add_child(move)
+	_anchor_mp_panel(move)
+	await _frames(1)
+
+	var mp_panels := [
+		["mp_recipe_panel", recipe, 4],
+		["mp_road_width_panel", road, 6],
+		["mp_move_panel", move, 9],
+	]
+	for phase in ["en", "de", "pseudo"]:
+		var table: Dictionary = _pseudo if phase == "pseudo" else {}
+		var locale := "de" if phase == "de" else "en"
+		var phase_ok := true
+
+		# --- Content browser ---
+		browser.set_override_table(table)
+		browser.set_locale(locale)
+		browser.set_kind("")
+		browser.set_page_size(3)
+		browser.select_row(0)
+		await _frames(2)
+		var cb_ok: bool = await _audit_wave106_content_browser(browser, viewport, phase)
+		phase_ok = cb_ok and phase_ok
+
+		# --- MP panels (one visible at a time; the client opens one mode) ---
+		for entry in mp_panels:
+			var panel_name: String = entry[0]
+			var panel = entry[1]
+			var expected_buttons: int = entry[2]
+			recipe.visible = panel == recipe
+			road.visible = panel == road
+			move.visible = panel == move
+			panel.set_override_table(table)
+			panel.set_locale(locale)
+			_seed_mp_panel(panel_name, panel)
+			await _frames(2)
+			var panel_ok: bool = await _audit_wave106_mp_panel(
+				panel, panel_name, expected_buttons, viewport, phase
+			)
+			phase_ok = panel_ok and phase_ok
+		_wave106_flags[phase] = bool(_wave106_flags.get(phase, true)) and phase_ok
+
+	# Clear the in-process live slot and remove the standalone panels/scene.
+	if browser._core != null:
+		browser._core.clear_live_content()
+	browser.set_override_table({})
+	browser.set_locale("en")
+	await _frames(1)
+	for node in [browser, recipe, road, move]:
+		if node != null and is_instance_valid(node):
+			node.queue_free()
+	await _frames(1)
+
+	for key in _wave106_flags:
+		ok = ok and bool(_wave106_flags[key])
+	ok = ok and _wave106_problem_count == 0
+	for problem in _wave106_problems.slice(0, MAX_REPORT):
+		printerr("LAYOUT_200_WAVE106_PROBLEM %s" % str(problem))
+	return ok
+
+
+var _wave106_problems: Array = []
+
+
+func _wave_expect(condition: bool, detail: String) -> bool:
+	_wave106_checks += 1
+	if not condition:
+		_wave106_problem_count += 1
+		if _wave106_problems.size() < MAX_REPORT:
+			_wave106_problems.append(detail)
+	return condition
+
+
+func _anchor_mp_panel(panel: Control) -> void:
+	panel.anchor_left = 1.0
+	panel.anchor_right = 1.0
+	panel.anchor_top = 0.0
+	panel.anchor_bottom = 0.0
+	panel.offset_left = -420.0 - 12.0
+	panel.offset_right = -12.0
+	panel.offset_top = 12.0
+	panel.offset_bottom = 12.0
+	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	panel.grow_vertical = Control.GROW_DIRECTION_END
+
+
+func _seed_mp_panel(panel_name: String, panel) -> void:
+	match panel_name:
+		"mp_recipe_panel":
+			panel.set_state(1, "Fixture workshop", "planks", "Planks", "clothing")
+			panel.set_status("refused", "clothing", "unknown_recipe", "unknown workshop recipe")
+		"mp_road_width_panel":
+			panel.set_state(7, "(0, 0)", "(4, 0)", 8, 10)
+			panel.set_status("refused", 8, "role.forbidden", "Mayor or admin role required.")
+		"mp_move_panel":
+			panel.set_state(
+				1, "Fixture cottage", Vector2(16.0, 16.0), 90, true, "",
+				18.0, 20.0, 90, 0, 2
+			)
+			panel.set_status(
+				"refused", 1, 18.0, 20.0, 90, "MOVE_NOT_COMPLETED",
+				"placement has an incomplete construction site"
+			)
+
+
+func _inside_rect(inner: Rect2, outer: Rect2, tolerance := 1.0) -> bool:
+	return inner.position.x >= outer.position.x - tolerance \
+		and inner.position.y >= outer.position.y - tolerance \
+		and inner.end.x <= outer.end.x + tolerance \
+		and inner.end.y <= outer.end.y + tolerance
+
+
+func _audit_wave106_content_browser(browser, viewport: Rect2, phase: String) -> bool:
+	var ok := true
+	var root_rect: Rect2 = browser.get_global_rect()
+	ok = _wave_expect(
+		absf(root_rect.size.x - viewport.size.x) <= 1.0
+			and absf(root_rect.size.y - viewport.size.y) <= 1.0,
+		"content_browser.%s.root=%s" % [phase, str(root_rect)]
+	) and ok
+	ok = _wave_expect(
+		browser._list_scroll.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED
+			and browser._detail_scroll.horizontal_scroll_mode == ScrollContainer.SCROLL_MODE_DISABLED,
+		"content_browser.%s.hscroll" % phase
+	) and ok
+	ok = _wave_expect(
+		browser._columns.get_global_rect().end.y <= viewport.end.y + 1.0
+			and browser._footer_row.get_global_rect().end.y <= viewport.end.y + 1.0
+			and browser._kind_panel.get_global_rect().end.y <= viewport.end.y + 1.0
+			and browser._search_panel.get_global_rect().end.y <= viewport.end.y + 1.0,
+		"content_browser.%s.vertical_fit" % phase
+	) and ok
+	ok = _wave_expect(
+		browser._rows.size() > 0
+			and not str(browser._detail_definition_label.text).is_empty(),
+		"content_browser.%s.content_present" % phase
+	) and ok
+
+	var overflow := 0
+	var tiny := 0
+	var controls: Array = [browser]
+	controls.append_array(browser.find_children("*", "Control", true, false))
+	var focusables: Array = []
+	for value in controls:
+		if not (value is Control) or not is_instance_valid(value):
+			continue
+		var control: Control = value
+		if not control.is_visible_in_tree():
+			continue
+		var cls := str(control.get_class())
+		if cls.contains("ScrollBar"):
+			continue
+		var rect := control.get_global_rect()
+		if rect.size.x <= 0.0 or rect.size.y <= 0.0:
+			continue
+		if rect.position.x < viewport.position.x - 1.0 \
+				or rect.end.x > viewport.end.x + 1.0:
+			overflow += 1
+			if overflow <= 4:
+				_wave_expect(false, "content_browser.%s.overflow_%s=%s" % [
+					phase, str(control.name), str(rect)])
+		if not _inside_any_vscroll(control, browser) \
+				and (rect.position.y < viewport.position.y - 1.0
+					or rect.end.y > viewport.end.y + 1.0):
+			overflow += 1
+			if overflow <= 4:
+				_wave_expect(false, "content_browser.%s.voverflow_%s=%s" % [
+					phase, str(control.name), str(rect)])
+		if (control is BaseButton or control is LineEdit) \
+				and control.focus_mode == Control.FOCUS_ALL:
+			if control is BaseButton and (control as BaseButton).disabled:
+				continue
+			focusables.append(control)
+			if rect.size.y < MIN_HIT_TARGET - 0.5:
+				tiny += 1
+	ok = _wave_expect(overflow == 0, "content_browser.%s.overflow=%d" % [phase, overflow]) and ok
+	ok = _wave_expect(tiny == 0, "content_browser.%s.tiny_hit=%d" % [phase, tiny]) and ok
+
+	var focus_ok := true
+	for value in focusables:
+		var control: Control = value
+		control.grab_focus()
+		await _frames(1)
+		var scroll := _ancestor_vscroll(control, browser)
+		if scroll != null:
+			scroll.ensure_control_visible(control)
+			await _frames(1)
+		var rect := control.get_global_rect()
+		var inside_viewport := _inside_rect(rect, viewport, 1.0)
+		var focused_ok := control.has_focus() and inside_viewport
+		if scroll != null:
+			focused_ok = focused_ok and _inside_rect(rect, scroll.get_global_rect(), 1.0)
+		focus_ok = _wave_expect(
+			focused_ok,
+			"content_browser.%s.focus_%s=%s rect=%s" % [
+				phase, str(control.name), str(control.has_focus()), str(rect)]
+		) and focus_ok
+	_wave106_flags["focus"] = bool(_wave106_flags.get("focus", true)) and focus_ok
+	ok = focus_ok and ok
+	if overflow != 0:
+		_wave106_flags["overflow"] = false
+	return ok
+
+
+func _ancestor_vscroll(control: Control, stop: Control) -> ScrollContainer:
+	var node: Node = control.get_parent()
+	while node != null and node != stop:
+		if node is ScrollContainer:
+			var scroll := node as ScrollContainer
+			if scroll.vertical_scroll_mode != ScrollContainer.SCROLL_MODE_DISABLED:
+				return scroll
+		node = node.get_parent()
+	return null
+
+
+func _inside_any_vscroll(control: Control, stop: Control) -> bool:
+	return _ancestor_vscroll(control, stop) != null
+
+
+func _audit_wave106_mp_panel(
+	panel, panel_name: String, expected_buttons: int, viewport: Rect2, phase: String
+) -> bool:
+	var ok := true
+	var rect: Rect2 = panel.get_global_rect()
+	var min_size: Vector2 = panel.get_combined_minimum_size()
+	ok = _wave_expect(
+		panel.is_visible_in_tree() and rect.size.x > 0.0 and rect.size.y > 0.0
+			and _inside_rect(rect, viewport, 1.0)
+			and min_size.x <= rect.size.x + 0.5
+			and min_size.y <= rect.size.y + 0.5,
+		"%s.%s.rect=%s min=%s" % [panel_name, phase, str(rect), str(min_size)]
+	) and ok
+	var overflow := 0
+	var clipped := 0
+	var tiny := 0
+	var buttons: Array = []
+	var focusables: Array = []
+	var controls: Array = panel.find_children("*", "Control", true, false)
+	controls.append(panel)
+	for value in controls:
+		if not (value is Control) or not is_instance_valid(value):
+			continue
+		var control: Control = value
+		if not control.is_visible_in_tree():
+			continue
+		var cr := control.get_global_rect()
+		if cr.size.x <= 0.0 or cr.size.y <= 0.0:
+			continue
+		if not _inside_rect(cr, viewport, 1.0) or not _inside_rect(cr, rect, 1.0):
+			overflow += 1
+			if overflow <= 4:
+				_wave_expect(false, "%s.%s.overflow_%s=%s" % [
+					panel_name, phase, str(control.name), str(cr)])
+		var cmin := control.get_combined_minimum_size()
+		if TEXT_TYPES.has(control.get_class()) and not _text_clip_opt_out(control):
+			if cmin.x > cr.size.x + 0.5 or cmin.y > cr.size.y + 0.5:
+				clipped += 1
+				if clipped <= 4:
+					_wave_expect(false, "%s.%s.clip_%s rect=%s min=%s" % [
+						panel_name, phase, str(control.name), str(cr), str(cmin)])
+		if control.focus_mode == Control.FOCUS_ALL:
+			if control is BaseButton and (control as BaseButton).disabled:
+				continue
+			focusables.append(control)
+			if cr.size.y < MIN_HIT_TARGET - 0.5:
+				tiny += 1
+			if control is Button:
+				buttons.append(control)
+	ok = _wave_expect(
+		overflow == 0, "%s.%s.overflow=%d" % [panel_name, phase, overflow]) and ok
+	ok = _wave_expect(
+		clipped == 0, "%s.%s.clipped=%d" % [panel_name, phase, clipped]) and ok
+	ok = _wave_expect(
+		tiny == 0, "%s.%s.tiny_hit=%d" % [panel_name, phase, tiny]) and ok
+
+	var actions_ok := buttons.size() == expected_buttons
+	for button in buttons:
+		var b: Button = button
+		if str(b.text).strip_edges().is_empty() \
+				or str(b.tooltip_text).strip_edges().is_empty() \
+				or b.focus_mode != Control.FOCUS_ALL:
+			actions_ok = false
+	_wave_expect(
+		actions_ok,
+		"%s.%s.actions=%d expected=%d" % [
+			panel_name, phase, buttons.size(), expected_buttons]
+	)
+	_wave106_flags["actions"] = bool(_wave106_flags.get("actions", true)) and actions_ok
+	ok = actions_ok and ok
+
+	var focus_ok := true
+	for value in focusables:
+		var control: Control = value
+		control.grab_focus()
+		await _frames(1)
+		var fr := control.get_global_rect()
+		var focused_ok := control.has_focus() and _inside_rect(fr, viewport, 1.0) \
+			and _inside_rect(fr, rect, 1.0)
+		focus_ok = _wave_expect(
+			focused_ok,
+			"%s.%s.focus_%s=%s rect=%s" % [
+				panel_name, phase, str(control.name), str(control.has_focus()), str(fr)]
+		) and focus_ok
+	_wave106_flags["focus"] = bool(_wave106_flags.get("focus", true)) and focus_ok
+	ok = focus_ok and ok
+	if overflow != 0:
+		_wave106_flags["overflow"] = false
 	return ok
 
 

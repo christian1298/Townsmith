@@ -59,6 +59,10 @@ const SettlementScreenScene = preload("res://settlement_screen.tscn")
 const SettlementEditorScene = preload("res://settlement_editor.tscn")
 const TimeVotePanelScene = preload("res://time_vote_panel.tscn")
 const ServerStatusPanelScript = preload("res://server_status_panel.gd")
+const ContentBrowserScene = preload("res://content_browser.tscn")
+const RecipeUIPanel = preload("res://recipe_ui_panel.gd")
+const RoadWidthUIPanel = preload("res://road_width_ui_panel.gd")
+const MoveUIPanel = preload("res://mp_move_ui_panel.gd")
 
 const AUDITED_SCENES: Array[String] = [
 	"main_menu",
@@ -106,6 +110,11 @@ const AUDITED_SCENES: Array[String] = [
 	"settlement_editor",
 	"time_vote",
 	"server_status",
+	# Wave 106 read-only content browser and multiplayer debug panels.
+	"content_browser",
+	"mp_recipe_panel",
+	"mp_road_width_panel",
+	"mp_move_panel",
 ]
 
 ## Panels that intentionally expose zero Godot FOCUS_ALL stops in their
@@ -672,6 +681,49 @@ func _prepare(scene_name: String) -> void:
 				"retain_locks": false, "checksum": "0011223344556677",
 			})
 			status_panel._refresh_ui()
+		"content_browser":
+			var browser := ContentBrowserScene.instantiate()
+			browser.name = "ContentBrowser"
+			_add_standalone(browser)
+		"mp_recipe_panel":
+			var recipe_panel := RecipeUIPanel.new()
+			recipe_panel.name = "RecipeUIPanel"
+			_add_standalone(recipe_panel)
+			recipe_panel.set_locale("en")
+			recipe_panel.set_state(
+				1, "Fixture workshop", "planks", "Planks", "clothing"
+			)
+			recipe_panel.set_status(
+				"refused", "clothing", "unknown_recipe", "Unknown workshop recipe."
+			)
+			recipe_panel.open()
+			_reveal_panel(recipe_panel)
+		"mp_road_width_panel":
+			var road_panel := RoadWidthUIPanel.new()
+			road_panel.name = "RoadWidthUIPanel"
+			_add_standalone(road_panel)
+			road_panel.set_locale("en")
+			road_panel.set_state(7, "(0, 0)", "(4, 0)", 8, 10)
+			road_panel.set_status(
+				"refused", 8, "role.forbidden", "Mayor or admin role required."
+			)
+			road_panel.open()
+			_reveal_panel(road_panel)
+		"mp_move_panel":
+			var move_panel := MoveUIPanel.new()
+			move_panel.name = "MoveUIPanel"
+			_add_standalone(move_panel)
+			move_panel.set_locale("en")
+			move_panel.set_state(
+				1, "Fixture cottage", Vector2(16.0, 16.0), 90, true, "",
+				18.0, 20.0, 90, 0, 2
+			)
+			move_panel.set_status(
+				"refused", 1, 18.0, 20.0, 90, "MOVE_NOT_COMPLETED",
+				"placement has an incomplete construction site"
+			)
+			move_panel.open()
+			_reveal_panel(move_panel)
 
 
 func _cleanup(scene_name: String) -> void:
@@ -702,7 +754,7 @@ func _cleanup(scene_name: String) -> void:
 			_world._exit_photo_mode()
 		"research":
 			_world._close_research_panel()
-		"district", "mod_manager", "chat", "production_panel", "season_panel", "age_roadmap_panel", "service_staffing_panel", "construction_queue_panel", "events_summary_panel", "budget_breakdown", "happiness_breakdown", "district_budget", "zone_mix", "zone_growth", "demand", "dashboard_index", "district_policy", "placement_stats", "policy_editor", "blueprint_browser", "settlement_screen", "settlement_editor", "time_vote", "server_status":
+		"district", "mod_manager", "chat", "production_panel", "season_panel", "age_roadmap_panel", "service_staffing_panel", "construction_queue_panel", "events_summary_panel", "budget_breakdown", "happiness_breakdown", "district_budget", "zone_mix", "zone_growth", "demand", "dashboard_index", "district_policy", "placement_stats", "policy_editor", "blueprint_browser", "settlement_screen", "settlement_editor", "time_vote", "server_status", "content_browser", "mp_recipe_panel", "mp_road_width_panel", "mp_move_panel":
 			_free_standalone()
 		"minimap":
 			if _world.minimap != null and _world.minimap.is_open():
@@ -763,7 +815,7 @@ func _roots(scene_name: String) -> Array:
 			return [_world.first_hour_guide]
 		"photo_mode":
 			return [_world.photo_mode._root]
-		"production_panel", "season_panel", "age_roadmap_panel", "service_staffing_panel", "construction_queue_panel", "events_summary_panel", "budget_breakdown", "happiness_breakdown", "district_budget", "zone_mix", "zone_growth", "demand", "dashboard_index", "district_policy", "placement_stats", "policy_editor", "blueprint_browser", "settlement_screen", "settlement_editor", "time_vote", "server_status":
+		"production_panel", "season_panel", "age_roadmap_panel", "service_staffing_panel", "construction_queue_panel", "events_summary_panel", "budget_breakdown", "happiness_breakdown", "district_budget", "zone_mix", "zone_growth", "demand", "dashboard_index", "district_policy", "placement_stats", "policy_editor", "blueprint_browser", "settlement_screen", "settlement_editor", "time_vote", "server_status", "content_browser", "mp_recipe_panel", "mp_road_width_panel", "mp_move_panel":
 			return [_standalone[0]] if not _standalone.is_empty() else []
 		"minimap":
 			return [_world.minimap]
@@ -1189,6 +1241,8 @@ func _scene_owns_standalone_nodes(scene_name: String) -> bool:
 		"dashboard_index", "district_policy", "placement_stats",
 		"policy_editor", "blueprint_browser", "settlement_screen",
 		"settlement_editor", "time_vote", "server_status",
+		"content_browser", "mp_recipe_panel", "mp_road_width_panel",
+		"mp_move_panel",
 	]
 
 

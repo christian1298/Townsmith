@@ -60,6 +60,7 @@ var _prev: Button
 var _next: Button
 var _apply_button: Button
 var _cancel: Button
+var _panel_style: StyleBoxFlat
 
 
 func _ready() -> void:
@@ -69,19 +70,30 @@ func _ready() -> void:
 	_apply_direction()
 	if not _i18n.locale_changed.is_connected(_on_locale_changed):
 		_i18n.locale_changed.connect(_on_locale_changed)
+	if not get_tree().root.theme_changed.is_connected(_on_root_theme_changed):
+		get_tree().root.theme_changed.connect(_on_root_theme_changed)
 	_refresh()
+
+
+func _exit_tree() -> void:
+	if get_tree() != null and get_tree().root != null:
+		if get_tree().root.theme_changed.is_connected(_on_root_theme_changed):
+			get_tree().root.theme_changed.disconnect(_on_root_theme_changed)
+
+
+func _on_root_theme_changed() -> void:
+	if _box != null:
+		_apply_theme()
 
 
 func _build_ui() -> void:
 	name = "WorldClientRecipeUIPanel"
 	custom_minimum_size = Vector2(PANEL_WIDTH, 0.0)
 	focus_mode = Control.FOCUS_NONE
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.02, 0.03, 0.04, 0.86)
-	style.border_color = Color(0.25, 0.32, 0.40)
-	style.set_border_width_all(1)
-	style.set_content_margin_all(10.0)
-	add_theme_stylebox_override("panel", style)
+	_panel_style = StyleBoxFlat.new()
+	_panel_style.set_border_width_all(1)
+	_panel_style.set_content_margin_all(10.0)
+	add_theme_stylebox_override("panel", _panel_style)
 
 	_box = VBoxContainer.new()
 	_box.name = "RecipeUIRows"
@@ -90,39 +102,33 @@ func _build_ui() -> void:
 
 	_title = Label.new()
 	_title.name = "RecipeUITitle"
-	_title.add_theme_color_override("font_color", Color(0.92, 0.95, 1.0))
 	_title.add_theme_font_size_override("font_size", 15)
 	_box.add_child(_title)
 
 	_placement_label = Label.new()
 	_placement_label.name = "RecipeUIPlacement"
-	_placement_label.add_theme_color_override("font_color", Color(0.86, 0.90, 0.95))
 	_placement_label.add_theme_font_size_override("font_size", 13)
 	_placement_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_box.add_child(_placement_label)
 
 	_current_label = Label.new()
 	_current_label.name = "RecipeUICurrent"
-	_current_label.add_theme_color_override("font_color", Color(0.72, 0.82, 0.92))
 	_current_label.add_theme_font_size_override("font_size", 13)
 	_box.add_child(_current_label)
 
 	_pending_label = Label.new()
 	_pending_label.name = "RecipeUIPending"
-	_pending_label.add_theme_color_override("font_color", Color(0.98, 0.84, 0.48))
 	_pending_label.add_theme_font_size_override("font_size", 13)
 	_box.add_child(_pending_label)
 
 	_status_label = Label.new()
 	_status_label.name = "RecipeUIStatus"
-	_status_label.add_theme_color_override("font_color", Color(0.94, 0.72, 0.54))
 	_status_label.add_theme_font_size_override("font_size", 12)
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_box.add_child(_status_label)
 
 	_hint = Label.new()
 	_hint.name = "RecipeUIHint"
-	_hint.add_theme_color_override("font_color", Color(0.64, 0.72, 0.80))
 	_hint.add_theme_font_size_override("font_size", 11)
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_box.add_child(_hint)
@@ -168,6 +174,34 @@ func _wire_focus() -> void:
 	_apply_button.focus_neighbor_right = _apply_button.get_path_to(_cancel)
 	_cancel.focus_neighbor_left = _cancel.get_path_to(_apply_button)
 	_cancel.focus_neighbor_right = _cancel.get_path_to(_prev)
+
+
+func _buttons() -> Array:
+	return [_prev, _next, _apply_button, _cancel]
+
+
+func _apply_theme() -> void:
+	var surface: Color = UiTheme.token("surface")
+	var border: Color = UiTheme.token("border")
+	var text: Color = UiTheme.token("text")
+	var muted: Color = UiTheme.token("text_muted")
+	var accent: Color = UiTheme.token("accent")
+	var danger: Color = UiTheme.token("danger")
+	_panel_style.bg_color = surface
+	_panel_style.border_color = border
+	_title.add_theme_color_override("font_color", text)
+	_placement_label.add_theme_color_override("font_color", text)
+	_current_label.add_theme_color_override("font_color", muted)
+	_pending_label.add_theme_color_override("font_color", accent)
+	_status_label.add_theme_color_override("font_color", danger)
+	_hint.add_theme_color_override("font_color", muted)
+	var styles: Dictionary = UiTheme.button_styles("secondary")
+	var colors: Dictionary = UiTheme.button_colors("secondary")
+	for button in _buttons():
+		for state in styles:
+			button.add_theme_stylebox_override(str(state), styles[state])
+		for item in colors:
+			button.add_theme_color_override(str(item), colors[item])
 
 
 func _on_locale_changed(_resolved: String) -> void:
@@ -393,6 +427,7 @@ func _status_text() -> String:
 func _refresh() -> void:
 	if _box == null:
 		return
+	_apply_theme()
 	var title := _t("title")
 	var placement_text := (
 		_t("placement", {"id": str(_placement_id), "name": _placement_name})
