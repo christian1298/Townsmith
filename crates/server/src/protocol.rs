@@ -79,6 +79,13 @@ pub const PLACEMENT_EDITS_PAGE_CAP: usize = 4_096;
 /// mutation batch bound, while a response may page up to 4,096 entries.
 pub const PLACEMENT_EDIT_BATCH_CAP: usize = core_city::MAX_EDITS_PER_BATCH;
 
+/// Maximum relocation entries accepted by one `move_buildings` command.
+///
+/// A batch is all-or-nothing and bounded so one command stays well under
+/// [`MAX_FRAME_LEN`] and cannot force unbounded validation work. Each entry
+/// uses the same payload validation as `move_building`.
+pub const MOVE_BATCH_CAP: usize = 64;
+
 /// Render a core edit-log checksum as the wire's 16-hex projection.
 #[must_use]
 pub fn placement_edit_checksum_hex(checksum: u64) -> String {
@@ -274,6 +281,13 @@ pub mod codes {
     pub const MOVE_UNKNOWN_PLACEMENT: &str = "MOVE_UNKNOWN_PLACEMENT";
     /// The placement still has an open (incomplete) construction site.
     pub const MOVE_NOT_COMPLETED: &str = "MOVE_NOT_COMPLETED";
+    // Authoritative batch move (additive `move_buildings`).
+    /// `move_buildings` carried no relocation entries.
+    pub const MOVE_BATCH_EMPTY: &str = "MOVE_BATCH_EMPTY";
+    /// `move_buildings` carried more than [`super::MOVE_BATCH_CAP`] entries.
+    pub const MOVE_BATCH_TOO_LARGE: &str = "MOVE_BATCH_TOO_LARGE";
+    /// Two entries in one `move_buildings` command name the same placement id.
+    pub const MOVE_BATCH_DUPLICATE_PLACEMENT: &str = "MOVE_BATCH_DUPLICATE_PLACEMENT";
 
     // Time votes. The state-machine codes live in `vote::codes`; this one is
     // specific to the transport-only session, which has no vote state.
@@ -446,6 +460,23 @@ impl Rejection {
     }
 }
 
+/// One relocation entry in [`ClientCommand::MoveBuildings`].
+///
+/// Mirrors the single `move_building` payload: the wire carries only the
+/// placement id and the new anchor/rotation. Coordinates and rotation are
+/// validated with the same helpers as the single-move command.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MoveBuildingRequest {
+    /// Placement id from `place_blueprint`.
+    pub placement_id: u64,
+    /// New footprint centre X in world metres.
+    pub x: f64,
+    /// New footprint centre Z in world metres.
+    pub z: f64,
+    /// New rotation around Y in degrees; must be a multiple of 90.
+    pub rotation: i32,
+}
+
 /// Commands a client may send.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -582,6 +613,19 @@ pub enum ClientCommand {
         z: f64,
         /// New rotation around Y in degrees; must be a multiple of 90.
         rotation: i32,
+    },
+    /// Additive atomic batch of building relocations (`move_buildings`).
+    ///
+    /// All entries share the single-move payload validation and the same
+    /// lock, settlement, completion, policy, and geometry gates. The batch is
+    /// all-or-nothing: validation evaluates every entry and the final combined
+    /// footprint state before committing, so an accepted batch advances the
+    /// tick once and a rejected batch mutates nothing. Entries are unique by
+    /// `placement_id` and bounded by [`MOVE_BATCH_CAP`]. Requires the Mayor
+    /// role.
+    MoveBuildings {
+        /// Relocation entries, 1–[`MOVE_BATCH_CAP`] unique placement ids.
+        moves: Vec<MoveBuildingRequest>,
     },
     /// Found a settlement owned by the calling player (D-033).
     ///
@@ -920,6 +964,7 @@ impl ClientCommand {
             ClientCommand::SetInterest { .. } => "set_interest",
             ClientCommand::PlaceBlueprint { .. } => "place_blueprint",
             ClientCommand::MoveBuilding { .. } => "move_building",
+            ClientCommand::MoveBuildings { .. } => "move_buildings",
             ClientCommand::FoundSettlement { .. } => "found_settlement",
             ClientCommand::SettlementList { .. } => "settlement_list",
             ClientCommand::PlayerList { .. } => "player_list",
@@ -1082,6 +1127,20 @@ pub struct BuildingView {
     /// field; clients must show it as absent rather than inventing a recipe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_id: Option<String>,
+}
+
+/// One relocated placement in [`ServerMessage::MoveBuildingsResult`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MoveBuildingsEntry {
+    /// Id of the relocated (or idempotent) placement.
+    pub placement_id: u64,
+    /// Canonical `blake3:<hex>` hash of the placement.
+    pub blueprint_hash: String,
+    /// True when this entry changed the stored anchor/rotation.
+    #[serde(default)]
+    pub changed: bool,
+    /// Copy of the final placement without any server filesystem path.
+    pub placement: PlacementView,
 }
 
 /// One authoritative placement returned by `place_blueprint`.
@@ -1507,6 +1566,27 @@ pub enum ServerMessage {
         charge: f64,
         /// Copy of the moved placement without any server filesystem path.
         placement: PlacementView,
+    },
+    /// Accepted atomic batch of building relocations (`move_buildings`).
+    ///
+    /// `tick` advances by one when any entry changed; an all-no-op repeat
+    /// returns `changed = false` with the same tick and checksums. `charge` is
+    /// always `0.0`, and `moves` preserves request order with one final
+    /// placement record per entry.
+    MoveBuildingsResult {
+        /// Authoritative tick after the accepted batch (or unchanged on no-op).
+        tick: u64,
+        /// True when at least one entry relocated (and the tick advanced once).
+        #[serde(default)]
+        changed: bool,
+        /// Stable 16-hex checksum of the server placement store.
+        placement_checksum: String,
+        /// Stable 16-hex checksum of the whole world.
+        world_checksum: String,
+        /// Always `0.0`: relocating buildings is free.
+        charge: f64,
+        /// Final placement records in request order.
+        moves: Vec<MoveBuildingsEntry>,
     },
     /// Accepted authoritative road-width mutation (additive).
     ///
@@ -1995,6 +2075,7 @@ pub fn decode_client_command(payload: &[u8]) -> Result<ClientCommand, Rejection>
         "set_interest",
         "place_blueprint",
         "move_building",
+        "move_buildings",
         "found_settlement",
         "settlement_list",
         "player_list",
@@ -2339,6 +2420,51 @@ pub fn validate_move_building(x: f64, z: f64, rotation: i32) -> Result<(), Rejec
     validate_placement_target(x, z, rotation)
 }
 
+/// Validate a `move_buildings` batch before the executor touches a store.
+///
+/// Structural checks run first in a fixed order: an empty batch rejects
+/// [`codes::MOVE_BATCH_EMPTY`], a batch larger than [`MOVE_BATCH_CAP`] rejects
+/// [`codes::MOVE_BATCH_TOO_LARGE`], and a repeated `placement_id` rejects
+/// [`codes::MOVE_BATCH_DUPLICATE_PLACEMENT`] (the second occurrence in request
+/// order names the id). Every entry then shares [`validate_move_building`]
+/// coordinates/rotation validation in request order. Entity existence, locks,
+/// settlements, completion, policy, and final overlap checks are executor-owned.
+pub fn validate_move_buildings(moves: &[MoveBuildingRequest]) -> Result<(), Rejection> {
+    if moves.is_empty() {
+        return Err(Rejection::new(
+            codes::MOVE_BATCH_EMPTY,
+            "move_buildings requires at least one move",
+        ));
+    }
+    if moves.len() > MOVE_BATCH_CAP {
+        return Err(Rejection::new(
+            codes::MOVE_BATCH_TOO_LARGE,
+            format!(
+                "move_buildings accepts at most {MOVE_BATCH_CAP} moves; got {}",
+                moves.len()
+            ),
+        ));
+    }
+    for (index, entry) in moves.iter().enumerate() {
+        if moves[..index]
+            .iter()
+            .any(|previous| previous.placement_id == entry.placement_id)
+        {
+            return Err(Rejection::new(
+                codes::MOVE_BATCH_DUPLICATE_PLACEMENT,
+                format!(
+                    "placement {} appears more than once in move_buildings",
+                    entry.placement_id
+                ),
+            ));
+        }
+    }
+    for entry in moves {
+        validate_move_building(entry.x, entry.z, entry.rotation)?;
+    }
+    Ok(())
+}
+
 fn validate_placement_target(x: f64, z: f64, rotation: i32) -> Result<(), Rejection> {
     for (axis, value) in [("x", x), ("z", z)] {
         if !value.is_finite() || !(value as f32).is_finite() {
@@ -2594,6 +2720,10 @@ impl Session {
             ClientCommand::MoveBuilding { .. } => reject(
                 codes::MOVE_UNAVAILABLE,
                 "building moves require the authoritative executor with a placement store, not the transport-only session",
+            ),
+            ClientCommand::MoveBuildings { .. } => reject(
+                codes::MOVE_UNAVAILABLE,
+                "batch building moves require the authoritative executor with a placement store, not the transport-only session",
             ),
             ClientCommand::PlayerList { .. } => reject(
                 codes::PLAYER_UNAVAILABLE,
@@ -3294,6 +3424,169 @@ mod tests {
         assert_eq!(codes::MOVE_NOT_COMPLETED, "MOVE_NOT_COMPLETED");
         assert_ne!(codes::MOVE_NOT_COMPLETED, codes::MOVE_UNKNOWN_PLACEMENT);
         assert_ne!(codes::MOVE_NOT_COMPLETED, codes::MOVE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn move_buildings_decodes_and_validates_its_payload() {
+        let payload = r#"{"type":"move_buildings","moves":[{"placement_id":1,"x":64,"z":0,"rotation":90},{"placement_id":2,"x":-16.5,"z":4,"rotation":-270}]}"#;
+        let decoded = decode_client_command(payload.as_bytes()).expect("move_buildings decodes");
+        assert_eq!(
+            decoded,
+            ClientCommand::MoveBuildings {
+                moves: vec![
+                    MoveBuildingRequest {
+                        placement_id: 1,
+                        x: 64.0,
+                        z: 0.0,
+                        rotation: 90,
+                    },
+                    MoveBuildingRequest {
+                        placement_id: 2,
+                        x: -16.5,
+                        z: 4.0,
+                        rotation: -270,
+                    },
+                ],
+            }
+        );
+        assert_eq!(decoded.tag(), "move_buildings");
+        assert_eq!(
+            crate::world::ClientRole::required_role_for(&decoded),
+            crate::world::ClientRole::Mayor
+        );
+        assert!(validate_move_buildings(&[MoveBuildingRequest {
+            placement_id: 1,
+            x: 16.5,
+            z: -4.0,
+            rotation: -90,
+        }])
+        .is_ok());
+
+        for payload in [
+            br#"{"type":"move_buildings"}"#.as_slice(),
+            br#"{"type":"move_buildings","moves":{}}"#.as_slice(),
+            br#"{"type":"move_buildings","moves":[7]}"#.as_slice(),
+            br#"{"type":"move_buildings","moves":[{"placement_id":"1","x":0,"z":0,"rotation":0}]}"#
+                .as_slice(),
+            br#"{"type":"move_buildings","moves":[{"placement_id":1,"x":0,"z":0}]}"#.as_slice(),
+            br#"{"type":"move_buildings","moves":[{"placement_id":-1,"x":0,"z":0,"rotation":0}]}"#
+                .as_slice(),
+        ] {
+            let rejection = decode_client_command(payload).expect_err("strict decode must refuse");
+            assert_eq!(rejection.code, codes::COMMAND_INVALID_FIELDS);
+        }
+    }
+
+    #[test]
+    fn move_buildings_validation_shares_single_move_rules_and_batch_limits() {
+        let entry = |id, x, z, rotation| MoveBuildingRequest {
+            placement_id: id,
+            x,
+            z,
+            rotation,
+        };
+
+        let rejection = validate_move_buildings(&[]).unwrap_err();
+        assert_eq!(rejection.code, codes::MOVE_BATCH_EMPTY);
+
+        let full: Vec<_> = (1..=MOVE_BATCH_CAP as u64)
+            .map(|id| entry(id, id as f64 * 16.0, 0.0, 0))
+            .collect();
+        assert!(validate_move_buildings(&full).is_ok());
+        let mut too_many = full.clone();
+        too_many.push(entry(MOVE_BATCH_CAP as u64 + 1, 0.0, 0.0, 0));
+        assert_eq!(
+            validate_move_buildings(&too_many).unwrap_err().code,
+            codes::MOVE_BATCH_TOO_LARGE
+        );
+
+        let duplicate = [entry(7, 0.0, 0.0, 0), entry(7, 16.0, 0.0, 0)];
+        assert_eq!(
+            validate_move_buildings(&duplicate).unwrap_err().code,
+            codes::MOVE_BATCH_DUPLICATE_PLACEMENT
+        );
+
+        let bad_target = [entry(1, 0.0, 0.0, 0), entry(2, f64::NAN, 0.0, 0)];
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+            let batch = [entry(1, 0.0, 0.0, 0), entry(2, value, 0.0, 0)];
+            assert_eq!(
+                validate_move_buildings(&batch).unwrap_err().code,
+                codes::PLACEMENT_OUT_OF_RANGE
+            );
+        }
+        assert_eq!(
+            validate_move_buildings(&bad_target).unwrap_err().code,
+            codes::PLACEMENT_OUT_OF_RANGE
+        );
+        assert_eq!(
+            validate_move_buildings(&[entry(1, 0.0, 0.0, 0), entry(2, 0.0, 0.0, 45)])
+                .unwrap_err()
+                .code,
+            codes::PLACEMENT_ROTATION_INVALID
+        );
+        // Structural checks win before per-entry target validation.
+        assert_eq!(
+            validate_move_buildings(&[entry(1, f64::NAN, 0.0, 0), entry(1, 0.0, 0.0, 0)])
+                .unwrap_err()
+                .code,
+            codes::MOVE_BATCH_DUPLICATE_PLACEMENT
+        );
+    }
+
+    #[test]
+    fn move_buildings_result_round_trips() {
+        let placement = PlacementView {
+            id: 1,
+            blueprint_id: "local:batch".to_string(),
+            blueprint_hash: format!("{BLUEPRINT_HASH_PREFIX}{}", "ab".repeat(32)),
+            name: "Batch House".to_string(),
+            center: [64.0, 40.0, 0.0],
+            rotation_deg: 90,
+            footprint_m: [3.2, 3.2],
+            bounds_m: [3.2, 3.2, 3.2],
+            foundation_m: 0.0,
+            material_cost: 1_000.0,
+            resident_capacity: 2,
+            job_slots: 1,
+            solid_voxels: 1,
+        };
+        let message = ServerMessage::MoveBuildingsResult {
+            tick: 5,
+            changed: true,
+            placement_checksum: "0123456789abcdef".to_string(),
+            world_checksum: "fedcba9876543210".to_string(),
+            charge: 0.0,
+            moves: vec![MoveBuildingsEntry {
+                placement_id: 1,
+                blueprint_hash: placement.blueprint_hash.clone(),
+                changed: true,
+                placement,
+            }],
+        };
+        let json = String::from_utf8(encode_json(&message).expect("encode")).expect("utf8");
+        assert!(json.contains("\"type\":\"move_buildings_result\""));
+        assert!(json.contains("\"charge\":0.0"));
+        assert!(json.contains("\"changed\":true"));
+        assert_eq!(
+            serde_json::from_str::<ServerMessage>(&json).expect("decode"),
+            message
+        );
+    }
+
+    #[test]
+    fn batch_move_codes_are_stable_and_distinct() {
+        assert_eq!(codes::MOVE_BATCH_EMPTY, "MOVE_BATCH_EMPTY");
+        assert_eq!(codes::MOVE_BATCH_TOO_LARGE, "MOVE_BATCH_TOO_LARGE");
+        assert_eq!(
+            codes::MOVE_BATCH_DUPLICATE_PLACEMENT,
+            "MOVE_BATCH_DUPLICATE_PLACEMENT"
+        );
+        assert_ne!(codes::MOVE_BATCH_EMPTY, codes::MOVE_BATCH_TOO_LARGE);
+        assert_ne!(
+            codes::MOVE_BATCH_EMPTY,
+            codes::MOVE_BATCH_DUPLICATE_PLACEMENT
+        );
+        assert_ne!(codes::MOVE_BATCH_EMPTY, codes::MOVE_NOT_COMPLETED);
     }
 
     #[test]
@@ -4297,6 +4590,28 @@ mod tests {
         expect_reject(&messages, codes::MOVE_UNAVAILABLE);
         assert_eq!(session.tick(), tick);
         assert_eq!(session.checksum(), checksum);
+    }
+
+    #[test]
+    fn transport_session_rejects_move_buildings_without_mutation() {
+        let mut session = Session::new(LOOPBACK_SEED);
+        session.handle(hello());
+        let tick = session.tick();
+        let checksum = session.checksum();
+        for moves in [
+            vec![MoveBuildingRequest {
+                placement_id: 1,
+                x: 0.0,
+                z: 0.0,
+                rotation: 0,
+            }],
+            Vec::new(),
+        ] {
+            let messages = session.handle(ClientCommand::MoveBuildings { moves });
+            expect_reject(&messages, codes::MOVE_UNAVAILABLE);
+            assert_eq!(session.tick(), tick);
+            assert_eq!(session.checksum(), checksum);
+        }
     }
 
     #[test]

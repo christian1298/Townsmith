@@ -42,7 +42,7 @@ use core_city::economy::{Economy, EconomyTick, DAY_SECONDS, STARTING_BALANCE};
 use core_city::industry::IndustryStore;
 use core_city::placement::{
     normalize_rotation, validate_placement, Placement, PlacementError, PlacementRequest,
-    PlacementStore,
+    PlacementStore, PLACEMENT_GAP_M,
 };
 use core_city::player::{PlayerId, PlayerRegistry};
 use core_city::policy::{policy_placement_denial, DistrictPolicyError, DistrictPolicyStore};
@@ -64,14 +64,14 @@ use crate::auth::AuthState;
 use crate::protocol::{
     configure_stream, decode_client_command, frame_to_io, normalize_blueprint_hash, read_frame,
     read_json_frame, session_id_for_seed, validate_hello, validate_interest,
-    validate_move_building, validate_place_blueprint, validate_road, validate_set_road_width,
-    validate_set_workshop_recipe, validate_tax_rates, write_json_frame, AuditLogEntry,
-    BlueprintLockView, BuildingView, ChatEntry, ClientCommand, FrameError, PlacementEditOp,
-    PlacementEditView, PlacementView, PlayerView, Rejection, RoadView, ServerMessage,
-    SessionConfig, SettlementMemberView, SettlementView, TimeAction, CHAT_LOG_CAPACITY,
-    DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED, MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS,
-    MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP, PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION,
-    SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
+    validate_move_building, validate_move_buildings, validate_place_blueprint, validate_road,
+    validate_set_road_width, validate_set_workshop_recipe, validate_tax_rates, write_json_frame,
+    AuditLogEntry, BlueprintLockView, BuildingView, ChatEntry, ClientCommand, FrameError,
+    MoveBuildingRequest, MoveBuildingsEntry, PlacementEditOp, PlacementEditView, PlacementView,
+    PlayerView, Rejection, RoadView, ServerMessage, SessionConfig, SettlementMemberView,
+    SettlementView, TimeAction, CHAT_LOG_CAPACITY, DEFAULT_INTEREST_RADIUS_M, LOOPBACK_SEED,
+    MAX_CHAT_CHARS, MAX_INTEREST_BUILDINGS, MAX_INTEREST_ROADS, PLACEMENT_EDITS_PAGE_CAP,
+    PLAYER_LIST_PAGE_CAP, PROTOCOL_VERSION, SESSION_IO_TIMEOUT, SETTLEMENT_LIST_PAGE_CAP,
 };
 
 /// Fixed road width for v0 placement commands.
@@ -402,6 +402,7 @@ impl ClientRole {
             | "set_workshop_recipe"
             | "place_blueprint"
             | "move_building"
+            | "move_buildings"
             | "edit_placement_voxels"
             | "blueprint_lock"
             | "blueprint_unlock"
@@ -551,6 +552,7 @@ fn command_mutates_read_only_world(command: &ClientCommand) -> bool {
             | ClientCommand::SetWorkshopRecipe { .. }
             | ClientCommand::PlaceBlueprint { .. }
             | ClientCommand::MoveBuilding { .. }
+            | ClientCommand::MoveBuildings { .. }
             | ClientCommand::FoundSettlement { .. }
             | ClientCommand::SettlementInvite { .. }
             | ClientCommand::SettlementSetRole { .. }
@@ -3097,6 +3099,7 @@ impl ServerWorld {
                 z,
                 rotation,
             } => self.apply_move_building(*placement_id, *x, *z, *rotation),
+            ClientCommand::MoveBuildings { moves } => self.apply_move_buildings(moves),
             ClientCommand::FoundSettlement {
                 name,
                 x,
@@ -4487,6 +4490,245 @@ impl ServerWorld {
             world_checksum: self.checksum(),
             charge: 0.0,
             placement: placement_view(&moved),
+        })
+    }
+
+    /// Additive atomic batch building move (`move_buildings`).
+    ///
+    /// Shares single-move payload validation (`validate_move_buildings`) and
+    /// record/gate rules: existence, blueprint locks, settlement `build` at the
+    /// origin and destination, exact no-op idempotency, construction
+    /// completion, and destination policy. Every entry is evaluated against
+    /// the authoritative state before anything mutates; changed entries then
+    /// compute their core geometry and apply to a cloned placement store,
+    /// where final footprints are checked pairwise so moved entries may not
+    /// overlap untouched, no-op, or other moved entries. Only when every check
+    /// passes is the staged store committed. An accepted changed batch
+    /// advances the tick exactly once, refreshes both checksums once, charges
+    /// nothing, and returns entries in request order; an all-no-op repeat
+    /// returns `changed = false` with the same tick and checksums.
+    fn apply_move_buildings(
+        &mut self,
+        moves: &[MoveBuildingRequest],
+    ) -> (Vec<ServerMessage>, &'static str) {
+        self.expire_blueprint_locks();
+        if let Err(rejection) = validate_move_buildings(moves) {
+            return from_rejection(rejection);
+        }
+
+        struct BatchMovePlan {
+            placement_id: u64,
+            changed: bool,
+            request: Option<PlacementRequest>,
+        }
+
+        let mut plans: Vec<BatchMovePlan> = Vec::with_capacity(moves.len());
+        for entry in moves {
+            let Some(placement) = self
+                .placements
+                .as_ref()
+                .and_then(|store| {
+                    store
+                        .placements
+                        .iter()
+                        .find(|placement| placement.id == entry.placement_id)
+                })
+                .cloned()
+            else {
+                return reject_with(
+                    crate::protocol::codes::MOVE_UNKNOWN_PLACEMENT,
+                    format!("placement {} does not exist", entry.placement_id),
+                );
+            };
+            let Ok(rotation_deg) = normalize_rotation(i64::from(entry.rotation)) else {
+                return reject_with(
+                    crate::protocol::codes::PLACEMENT_ROTATION_INVALID,
+                    format!(
+                        "placement rotation {} is not a multiple of 90 degrees",
+                        entry.rotation
+                    ),
+                );
+            };
+            if self.role != ClientRole::Admin {
+                if let Some(lock) = self.blueprint_locks.get(&placement.blueprint_hash) {
+                    if Some(lock.player_id) != self.player_id.map(PlayerId::get) {
+                        return reject_with(
+                            crate::protocol::codes::BLUEPRINT_LOCKED,
+                            format!(
+                                "blueprint {} is locked by player #{}",
+                                placement.blueprint_hash, lock.player_id
+                            ),
+                        );
+                    }
+                }
+            }
+            if let Some((code, message)) = self
+                .settlement_build_denial(
+                    f64::from(placement.center[0]),
+                    f64::from(placement.center[2]),
+                )
+                .or_else(|| self.settlement_build_denial(entry.x, entry.z))
+            {
+                return reject_with(code, message);
+            }
+            let is_noop = placement.rotation_deg == rotation_deg
+                && centre_mm(placement.center[0]) == centre_mm(entry.x as f32)
+                && centre_mm(placement.center[2]) == centre_mm(entry.z as f32);
+            if is_noop {
+                plans.push(BatchMovePlan {
+                    placement_id: placement.id,
+                    changed: false,
+                    request: None,
+                });
+                continue;
+            }
+            if let Some(site) = self
+                .construction
+                .as_ref()
+                .and_then(|store| store.site(placement.id))
+            {
+                if !site.is_complete() {
+                    return reject_with(
+                        crate::protocol::codes::MOVE_NOT_COMPLETED,
+                        format!(
+                            "placement {} has an incomplete construction site (phase {})",
+                            placement.id,
+                            site.phase.code()
+                        ),
+                    );
+                }
+            }
+            if let Some(policies) = self.policies.as_ref() {
+                if policies.seed == self.seed {
+                    if let Some(policy) = policies.policy_at([entry.x as f32, entry.z as f32]) {
+                        if let Some(denial) =
+                            policy_placement_denial(policy, &placement.blueprint_id)
+                        {
+                            return reject_with(
+                                crate::protocol::codes::PLACEMENT_POLICY_DENIED,
+                                format!(
+                                    "district policy {} blocks moving blueprint {} here ({})",
+                                    policy.id,
+                                    placement.blueprint_id,
+                                    denial.code()
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            let request = PlacementRequest {
+                blueprint_id: placement.blueprint_id,
+                blueprint_hash: placement.blueprint_hash,
+                blueprint_path: placement.blueprint_path,
+                name: placement.name,
+                bounds_m: placement.bounds_m,
+                center_x: entry.x as f32,
+                center_z: entry.z as f32,
+                rotation_deg,
+                material_cost: placement.material_cost,
+                resident_capacity: placement.resident_capacity,
+                job_slots: placement.job_slots,
+                solid_voxels: placement.solid_voxels,
+                structure: placement.structure,
+            };
+            plans.push(BatchMovePlan {
+                placement_id: placement.id,
+                changed: true,
+                request: Some(request),
+            });
+        }
+
+        let any_changed = plans.iter().any(|plan| plan.changed);
+        if any_changed {
+            let Some(mut staged) = self.placements.clone() else {
+                return reject_with(
+                    crate::protocol::codes::MOVE_UNKNOWN_PLACEMENT,
+                    format!("placement {} does not exist", moves[0].placement_id),
+                );
+            };
+            let height_at = |_, _| PLACEHOLDER_GROUND_M;
+            let changed_ids: Vec<u64> = plans
+                .iter()
+                .filter(|plan| plan.changed)
+                .map(|plan| plan.placement_id)
+                .collect();
+            for plan in &plans {
+                let Some(request) = plan.request.as_ref() else {
+                    continue;
+                };
+                let plan_geometry = match validate_placement(request, &[], height_at) {
+                    Ok(plan) => plan,
+                    Err(error) => return reject_placement_error(error),
+                };
+                let Some(record) = staged
+                    .placements
+                    .iter_mut()
+                    .find(|placement| placement.id == plan.placement_id)
+                else {
+                    return reject_with(
+                        crate::protocol::codes::MOVE_UNKNOWN_PLACEMENT,
+                        format!("placement {} does not exist", plan.placement_id),
+                    );
+                };
+                record.center = plan_geometry.center;
+                record.rotation_deg = plan_geometry.rotation_deg;
+                record.footprint_m = plan_geometry.footprint_m;
+                record.foundation_m = plan_geometry.foundation_m;
+            }
+            staged.invalidate_query_index();
+            for (index, placement) in staged.placements.iter().enumerate() {
+                if !changed_ids.contains(&placement.id) {
+                    continue;
+                }
+                for (other_index, other) in staged.placements.iter().enumerate() {
+                    if index == other_index {
+                        continue;
+                    }
+                    if placement_footprints_overlap(placement, other) {
+                        return reject_placement_error(PlacementError::Overlap {
+                            other_id: other.id,
+                        });
+                    }
+                }
+            }
+            self.placements = Some(staged);
+            self.tick = self.tick.saturating_add(1);
+            self.refresh_checksum();
+        }
+
+        let placement_checksum = format!(
+            "{:016x}",
+            self.placements.as_ref().map_or(0, PlacementStore::checksum)
+        );
+        let world_checksum = self.checksum();
+        let mut entries = Vec::with_capacity(plans.len());
+        for plan in &plans {
+            let Some(placement) = self.placements.as_ref().and_then(|store| {
+                store
+                    .placements
+                    .iter()
+                    .find(|placement| placement.id == plan.placement_id)
+            }) else {
+                return reject_with(
+                    crate::protocol::codes::MOVE_UNKNOWN_PLACEMENT,
+                    format!("placement {} does not exist", plan.placement_id),
+                );
+            };
+            entries.push(MoveBuildingsEntry {
+                placement_id: placement.id,
+                blueprint_hash: placement.blueprint_hash.clone(),
+                changed: plan.changed,
+                placement: placement_view(placement),
+            });
+        }
+        accepted(ServerMessage::MoveBuildingsResult {
+            tick: self.tick,
+            changed: any_changed,
+            placement_checksum,
+            world_checksum,
+            charge: 0.0,
+            moves: entries,
         })
     }
 
@@ -5918,6 +6160,21 @@ fn same_placement(placement: &Placement, request: &PlacementRequest) -> bool {
 
 fn centre_mm(value: f32) -> i64 {
     (f64::from(value) * 1_000.0).round() as i64
+}
+
+fn placement_footprints_overlap(a: &Placement, b: &Placement) -> bool {
+    let a_min_x = a.center[0] - a.footprint_m[0] * 0.5;
+    let a_max_x = a.center[0] + a.footprint_m[0] * 0.5;
+    let a_min_z = a.center[2] - a.footprint_m[1] * 0.5;
+    let a_max_z = a.center[2] + a.footprint_m[1] * 0.5;
+    let b_min_x = b.center[0] - b.footprint_m[0] * 0.5;
+    let b_max_x = b.center[0] + b.footprint_m[0] * 0.5;
+    let b_min_z = b.center[2] - b.footprint_m[1] * 0.5;
+    let b_max_z = b.center[2] + b.footprint_m[1] * 0.5;
+    a_min_x < b_max_x + PLACEMENT_GAP_M
+        && b_min_x < a_max_x + PLACEMENT_GAP_M
+        && a_min_z < b_max_z + PLACEMENT_GAP_M
+        && b_min_z < a_max_z + PLACEMENT_GAP_M
 }
 
 fn reject_placement_error(error: PlacementError) -> (Vec<ServerMessage>, &'static str) {
@@ -13739,6 +13996,597 @@ mod tests {
         assert!(audit
             .iter()
             .any(|entry| entry.tag == "move_building" && entry.code == codes::RATE_LIMITED));
+    }
+
+    fn batch_requests(moves: &[(u64, f64, f64, i32)]) -> Vec<MoveBuildingRequest> {
+        moves
+            .iter()
+            .map(|&(placement_id, x, z, rotation)| MoveBuildingRequest {
+                placement_id,
+                x,
+                z,
+                rotation,
+            })
+            .collect()
+    }
+
+    fn move_batch(moves: &[(u64, f64, f64, i32)]) -> ClientCommand {
+        ClientCommand::MoveBuildings {
+            moves: batch_requests(moves),
+        }
+    }
+
+    fn expect_batch_move_result(
+        message: &ServerMessage,
+    ) -> (u64, bool, String, String, f64, Vec<MoveBuildingsEntry>) {
+        match message {
+            ServerMessage::MoveBuildingsResult {
+                tick,
+                changed,
+                placement_checksum,
+                world_checksum,
+                charge,
+                moves,
+            } => (
+                *tick,
+                *changed,
+                placement_checksum.clone(),
+                world_checksum.clone(),
+                *charge,
+                moves.clone(),
+            ),
+            other => panic!("expected move_buildings_result, got {other:?}"),
+        }
+    }
+
+    fn assert_batch_rejected(
+        world: &mut ServerWorld,
+        moves: Vec<MoveBuildingRequest>,
+        expected: &str,
+    ) {
+        let before_state = placement_state(world);
+        let before_sites = world.construction.clone();
+        let before_audit = world.audit_len();
+        let message = world.apply(&ClientCommand::MoveBuildings { moves });
+        assert_eq!(
+            rejection_code(&message),
+            expected,
+            "batch rejection expected {expected}, got {message:?}"
+        );
+        assert_eq!(
+            placement_state(world),
+            before_state,
+            "rejected batch must not mutate placement/tick/economy state"
+        );
+        assert_eq!(
+            world.construction, before_sites,
+            "rejected batch must not mutate construction sites"
+        );
+        let audit = world.audit_state();
+        assert_eq!(audit.len(), before_audit + 1);
+        let last = audit.last().expect("reject audit entry");
+        assert_eq!(last.tag, "move_buildings");
+        assert_eq!(last.code, expected);
+        assert!(!last.accepted());
+    }
+
+    #[test]
+    fn move_buildings_relocates_all_entries_with_one_tick_and_persists() {
+        let dir = PlacementTempDir::new("batch-basic");
+        let hash = write_test_package(&dir, "townsmith:batch_basic", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let mut ids = Vec::new();
+        for x in [0.0, 32.0, 64.0] {
+            let placed = world.apply(&place(&hash, x, 0.0, 0));
+            let (view, ..) = expect_placement_result(&placed);
+            complete_construction_site(&mut world, view.id);
+            ids.push(view.id);
+        }
+        let (id1, id2, id3) = (ids[0], ids[1], ids[2]);
+        {
+            let store = world.placements.as_mut().expect("placements");
+            let record = store
+                .placements
+                .iter_mut()
+                .find(|placement| placement.id == id1)
+                .expect("first record");
+            record.condition = 0.6;
+            record.condition_at_s = Some(120.0);
+            record.upgrade_tier = 1;
+        }
+        let sites_before = world.construction.clone();
+        let balance_before = world.economy.balance;
+        let tick_before = world.tick;
+        let checksum_before = world.checksum();
+        let audit_before = world.audit_len();
+        let placement_checksum_before = world
+            .placements
+            .as_ref()
+            .map(PlacementStore::checksum)
+            .unwrap_or(0);
+        let before_views: Vec<PlacementView> = world
+            .placements
+            .as_ref()
+            .expect("placements")
+            .placements
+            .iter()
+            .map(placement_view)
+            .collect();
+
+        let batch_moves = [
+            (id1, 0.0, 64.0, 90),
+            (id2, 32.0, 64.0, 0),
+            (id3, 64.0, 64.0, 180),
+        ];
+        let batch = move_batch(&batch_moves);
+        let message = world.apply(&batch);
+        let (tick, changed, placement_checksum, world_checksum, charge, entries) =
+            expect_batch_move_result(&message);
+        assert_eq!(tick, tick_before + 1, "one tick for the whole batch");
+        assert!(changed);
+        assert_eq!(charge, 0.0);
+        assert_eq!(
+            placement_checksum,
+            format!("{:016x}", world.placements.as_ref().unwrap().checksum())
+        );
+        assert_ne!(
+            placement_checksum,
+            format!("{placement_checksum_before:016x}")
+        );
+        assert_eq!(world_checksum, world.checksum());
+        assert_ne!(world_checksum, checksum_before);
+        assert_eq!(world.economy.balance, balance_before, "batch move is free");
+        assert_eq!(world.construction, sites_before, "sites stay untouched");
+        assert!(world.placement_edits.is_empty());
+        assert_eq!(entries.len(), 3);
+        for (entry, (expected_id, x, z, rotation)) in entries.iter().zip(batch_moves) {
+            assert_eq!(entry.placement_id, expected_id);
+            assert!(entry.changed);
+            assert_eq!(entry.blueprint_hash, hash);
+            assert_eq!(entry.placement.id, expected_id);
+            assert_eq!(entry.placement.blueprint_hash, hash);
+            assert_eq!(entry.placement.center[0], x as f32);
+            assert_eq!(entry.placement.center[2], z as f32);
+            assert_eq!(entry.placement.rotation_deg, rotation as u16);
+            let original = before_views
+                .iter()
+                .find(|view| view.id == expected_id)
+                .expect("original view");
+            assert_eq!(entry.placement.name, original.name);
+            assert_eq!(entry.placement.blueprint_id, original.blueprint_id);
+            assert_eq!(entry.placement.bounds_m, original.bounds_m);
+            assert_eq!(entry.placement.material_cost, original.material_cost);
+            assert_eq!(
+                entry.placement.resident_capacity,
+                original.resident_capacity
+            );
+            assert_eq!(entry.placement.job_slots, original.job_slots);
+            assert_eq!(entry.placement.solid_voxels, original.solid_voxels);
+        }
+        let stored = world
+            .placements
+            .as_ref()
+            .expect("placements")
+            .placements
+            .iter()
+            .find(|placement| placement.id == id1)
+            .expect("moved record");
+        assert_eq!(stored.condition, 0.6);
+        assert_eq!(stored.condition_at_s, Some(120.0));
+        assert_eq!(stored.upgrade_tier, 1);
+        let audit = world.audit_state();
+        assert_eq!(audit.len(), audit_before + 1, "one audit per batch");
+        let last = audit.last().expect("batch audit entry");
+        assert_eq!(last.tag, "move_buildings");
+        assert_eq!(last.code, AUDIT_ACCEPTED);
+        assert!(last.accepted());
+
+        // An identical repeat is an all-no-op success: same tick/checksums,
+        // changed=false, one accepted audit entry, one rate credit for the
+        // whole three-entry batch.
+        let repeat_state = placement_state(&world);
+        let repeat_audit = world.audit_len();
+        let credits_before = world.rate_credits();
+        let repeat = world.apply(&batch);
+        let (rtick, rchanged, rplacement, rworld, rcharge, rentries) =
+            expect_batch_move_result(&repeat);
+        assert_eq!(rtick, tick);
+        assert!(!rchanged);
+        assert_eq!(rplacement, placement_checksum);
+        assert_eq!(rworld, world_checksum);
+        assert_eq!(rcharge, 0.0);
+        assert_eq!(rentries.len(), entries.len());
+        for (repeat_entry, entry) in rentries.iter().zip(&entries) {
+            assert!(!repeat_entry.changed);
+            assert_eq!(repeat_entry.placement_id, entry.placement_id);
+            assert_eq!(repeat_entry.blueprint_hash, entry.blueprint_hash);
+            assert_eq!(repeat_entry.placement, entry.placement);
+        }
+        assert_eq!(placement_state(&world), repeat_state);
+        let audit = world.audit_state();
+        assert_eq!(audit.len(), repeat_audit + 1);
+        let last = audit.last().expect("repeat audit entry");
+        assert_eq!(last.tag, "move_buildings");
+        assert_eq!(last.code, AUDIT_ACCEPTED);
+        assert_eq!(
+            world.rate_credits(),
+            credits_before.saturating_sub(1),
+            "one rate credit per batch, not per entry"
+        );
+
+        // A mixed batch advances once and marks only the changed entry.
+        let mixed = move_batch(&[
+            (id2, 32.0, 64.0, 0),
+            (id1, 0.0, 128.0, 90),
+            (id3, 64.0, 64.0, 180),
+        ]);
+        let mixed_message = world.apply(&mixed);
+        let (mtick, mchanged, _, _, mcharge, mentries) = expect_batch_move_result(&mixed_message);
+        assert_eq!(mtick, tick + 1);
+        assert!(mchanged);
+        assert_eq!(mcharge, 0.0);
+        assert_eq!(
+            mentries
+                .iter()
+                .map(|entry| entry.changed)
+                .collect::<Vec<_>>(),
+            vec![false, true, false]
+        );
+        assert_eq!(mentries[1].placement.center[2], 128.0);
+
+        // Save/reload preserves the moved state and checksum; a loaded world
+        // needs no blueprint library to relocate the stored records again.
+        let saved = world.to_save_json_pretty().expect("save json");
+        let mut loaded = ServerWorld::from_save_json(&saved).expect("load json");
+        assert_eq!(loaded.checksum(), world.checksum());
+        assert_eq!(loaded.placements, world.placements);
+        assert_eq!(loaded.construction, world.construction);
+        assert_eq!(loaded.economy, world.economy);
+        assert!(matches!(
+            loaded.apply(&hello()),
+            ServerMessage::Welcome { .. }
+        ));
+        let reload_batch = move_batch(&[(id1, 0.0, 192.0, 0), (id3, 64.0, 128.0, 90)]);
+        let reload_message = loaded.apply(&reload_batch);
+        let (reload_tick, reload_changed, _, reload_world_checksum, reload_charge, reload_entries) =
+            expect_batch_move_result(&reload_message);
+        assert!(reload_changed);
+        assert_eq!(reload_charge, 0.0);
+        assert_eq!(reload_tick, loaded.tick);
+        assert_eq!(reload_world_checksum, loaded.checksum());
+        assert_eq!(reload_entries[0].placement.center[2], 192.0);
+        assert_eq!(reload_entries[1].placement.center[2], 128.0);
+    }
+
+    #[test]
+    fn move_buildings_rejects_every_invalid_batch_atomically() {
+        let dir = PlacementTempDir::new("batch-reject");
+        let hash = write_test_package(&dir, "townsmith:batch_reject", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let mut ids = Vec::new();
+        for x in [0.0, 32.0, 64.0, 96.0] {
+            let placed = world.apply(&place(&hash, x, 0.0, 0));
+            let (view, ..) = expect_placement_result(&placed);
+            ids.push(view.id);
+        }
+        let (id1, id2, id3, id4) = (ids[0], ids[1], ids[2], ids[3]);
+        for id in [id1, id2, id3] {
+            complete_construction_site(&mut world, id);
+        }
+        // id4 keeps its open Survey site.
+
+        assert_batch_rejected(&mut world, Vec::new(), protocol_codes::MOVE_BATCH_EMPTY);
+        let too_many: Vec<MoveBuildingRequest> = (1..=65u64)
+            .map(|id| MoveBuildingRequest {
+                placement_id: id,
+                x: id as f64 * 16.0,
+                z: 0.0,
+                rotation: 0,
+            })
+            .collect();
+        assert_batch_rejected(&mut world, too_many, protocol_codes::MOVE_BATCH_TOO_LARGE);
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (id1, 0.0, 80.0, 0)]),
+            protocol_codes::MOVE_BATCH_DUPLICATE_PLACEMENT,
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (id2, f64::NAN, 0.0, 0)]),
+            protocol_codes::PLACEMENT_OUT_OF_RANGE,
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (id2, 32.0, 64.0, 45)]),
+            protocol_codes::PLACEMENT_ROTATION_INVALID,
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (9_999, 0.0, 0.0, 0)]),
+            protocol_codes::MOVE_UNKNOWN_PLACEMENT,
+        );
+        // A second-entry incomplete site rolls the first completed move back.
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (id4, 96.0, 64.0, 0)]),
+            protocol_codes::MOVE_NOT_COMPLETED,
+        );
+
+        let mut policies = DistrictPolicyStore::new(SEED);
+        policies
+            .create(&DistrictPolicyRequest {
+                name: "No Batch Move".to_string(),
+                center: [512.0, 0.0],
+                radius_m: 64.0,
+                tax_multiplier: 1.0,
+                service_funding: 1.0,
+                construction_allowed: false,
+                blueprint_allowlist: BTreeSet::new(),
+            })
+            .expect("policy");
+        world.set_policy_registry(policies).expect("registry");
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (id2, 512.0, 0.0, 0)]),
+            protocol_codes::PLACEMENT_POLICY_DENIED,
+        );
+
+        // Overlap with a stationary placement, same-destination collision,
+        // partial overlap between two batch entries, and overlap with a no-op
+        // entry all refuse the whole batch without mutation.
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (id2, 64.0, 0.0, 0)]),
+            protocol_codes::PLACEMENT_OVERLAP,
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 128.0, 0.0, 0), (id2, 128.0, 0.0, 0)]),
+            protocol_codes::PLACEMENT_OVERLAP,
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 160.0, 0.0, 0), (id2, 160.1, 0.0, 0)]),
+            protocol_codes::PLACEMENT_OVERLAP,
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id4, 96.0, 0.0, 0), (id1, 96.0, 0.0, 0)]),
+            protocol_codes::PLACEMENT_OVERLAP,
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 32.0, 0.0, 0), (id2, 32.1, 0.0, 0)]),
+            protocol_codes::PLACEMENT_OVERLAP,
+        );
+    }
+
+    #[test]
+    fn move_buildings_validates_final_state_for_swaps_chains_and_paused_edits() {
+        let dir = PlacementTempDir::new("batch-final-state");
+        let hash = write_test_package(&dir, "townsmith:batch_final", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let mut ids = Vec::new();
+        for x in [0.0, 32.0, 64.0] {
+            let placed = world.apply(&place(&hash, x, 0.0, 0));
+            let (view, ..) = expect_placement_result(&placed);
+            complete_construction_site(&mut world, view.id);
+            ids.push(view.id);
+        }
+        let (id1, id2, id3) = (ids[0], ids[1], ids[2]);
+
+        // Swap two placements simultaneously: neither intermediate state is
+        // valid on its own, but the final footprints do not overlap.
+        let tick_before = world.tick;
+        let swap = world.apply(&move_batch(&[(id1, 32.0, 0.0, 0), (id2, 0.0, 0.0, 0)]));
+        let (tick, changed, _, _, charge, entries) = expect_batch_move_result(&swap);
+        assert!(changed);
+        assert_eq!(charge, 0.0);
+        assert_eq!(tick, tick_before + 1);
+        assert_eq!(entries[0].placement.center[0], 32.0);
+        assert_eq!(entries[1].placement.center[0], 0.0);
+
+        // A chain moving onto another entry's origin is accepted when the
+        // origin vacates and the final footprints stay disjoint.
+        let chain = world.apply(&move_batch(&[(id1, 64.0, 0.0, 0), (id3, 96.0, 0.0, 0)]));
+        let (chain_tick, chain_changed, _, _, _, chain_entries) = expect_batch_move_result(&chain);
+        assert!(chain_changed);
+        assert_eq!(chain_tick, tick + 1);
+        assert_eq!(
+            chain_entries
+                .iter()
+                .map(|entry| (entry.placement_id, entry.placement.center[0]))
+                .collect::<Vec<_>>(),
+            vec![(id1, 64.0), (id3, 96.0)]
+        );
+
+        // Paused editing continues under D-021 and stays paused.
+        world.paused = true;
+        let paused = world.apply(&move_batch(&[(id2, 0.0, 64.0, 90)]));
+        let (paused_tick, paused_changed, _, _, _, paused_entries) =
+            expect_batch_move_result(&paused);
+        assert!(paused_changed);
+        assert_eq!(paused_tick, chain_tick + 1);
+        assert_eq!(paused_entries[0].placement.center[2], 64.0);
+        assert_eq!(paused_entries[0].placement.rotation_deg, 90);
+        assert!(world.paused, "batch editing must not resume a paused world");
+    }
+
+    #[test]
+    fn move_buildings_honors_role_lock_settlement_and_read_only_gates() {
+        let dir = PlacementTempDir::new("batch-gates");
+        let hash = write_test_package(&dir, "townsmith:batch_gates", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let first = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (first_view, ..) = expect_placement_result(&first);
+        let id1 = first_view.id;
+        complete_construction_site(&mut world, id1);
+        let second = world.apply(&place(&hash, 32.0, 0.0, 0));
+        let (second_view, ..) = expect_placement_result(&second);
+        let id2 = second_view.id;
+        complete_construction_site(&mut world, id2);
+
+        world.set_role(ClientRole::Viewer);
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0)]),
+            codes::FORBIDDEN,
+        );
+        world.set_role(ClientRole::Mayor);
+
+        world.set_content_read_only(true);
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0)]),
+            protocol_codes::CONTENT_READ_ONLY,
+        );
+        world.set_content_read_only(false);
+
+        // Another player's live lock blocks the whole batch; Admin bypasses it.
+        world.blueprint_locks.insert(
+            hash.clone(),
+            BlueprintLock {
+                hash: hash.clone(),
+                player_id: 9_999,
+                player: "other".to_string(),
+                tick: world.tick,
+                expires_tick: world.tick + 100,
+            },
+        );
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 64.0, 0), (id2, 32.0, 64.0, 0)]),
+            protocol_codes::BLUEPRINT_LOCKED,
+        );
+        world.set_role(ClientRole::Admin);
+        let admin = world.apply(&move_batch(&[(id1, 0.0, 64.0, 0)]));
+        let (_, changed, _, _, _, entries) = expect_batch_move_result(&admin);
+        assert!(changed);
+        assert_eq!(entries[0].placement.center[2], 64.0);
+        world.set_role(ClientRole::Mayor);
+        world.blueprint_locks.clear();
+
+        // Destination and origin settlement build permission both gate the batch.
+        seed_settlement(&mut world, None, "Batch Dest", [320, 0], 32);
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 320.0, 0.0, 0)]),
+            codes::SETTLEMENT_UNOWNED,
+        );
+        seed_settlement(&mut world, None, "Batch Origin", [0, 64], 16);
+        assert_batch_rejected(
+            &mut world,
+            batch_requests(&[(id1, 0.0, 128.0, 0)]),
+            codes::SETTLEMENT_UNOWNED,
+        );
+    }
+
+    #[test]
+    fn move_buildings_allows_incomplete_noops_and_applies_completion_gate_per_entry() {
+        let dir = PlacementTempDir::new("batch-incomplete-noop");
+        let hash = write_test_package(&dir, "townsmith:batch_noop", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let first = world.apply(&place(&hash, 0.0, 0.0, 0));
+        let (first_view, ..) = expect_placement_result(&first);
+        let id1 = first_view.id;
+        complete_construction_site(&mut world, id1);
+        let second = world.apply(&place(&hash, 32.0, 0.0, 0));
+        let (second_view, ..) = expect_placement_result(&second);
+        let open_id = second_view.id;
+
+        // An exact no-op batch on an open site succeeds without tick change.
+        let state_before = placement_state(&world);
+        let noop = world.apply(&move_batch(&[(open_id, 32.0, 0.0, 0)]));
+        let (tick, changed, _, _, charge, entries) = expect_batch_move_result(&noop);
+        assert!(!changed);
+        assert_eq!(charge, 0.0);
+        assert_eq!(tick, state_before.1);
+        assert!(!entries[0].changed);
+        assert_eq!(placement_state(&world), state_before);
+
+        // A completed move combined with an open-site no-op succeeds.
+        let mixed = world.apply(&move_batch(&[(open_id, 32.0, 0.0, 0), (id1, 0.0, 64.0, 0)]));
+        let (mixed_tick, mixed_changed, _, _, _, mixed_entries) = expect_batch_move_result(&mixed);
+        assert!(mixed_changed);
+        assert_eq!(mixed_tick, state_before.1 + 1);
+        assert_eq!(
+            mixed_entries
+                .iter()
+                .map(|entry| (entry.placement_id, entry.changed))
+                .collect::<Vec<_>>(),
+            vec![(open_id, false), (id1, true)]
+        );
+
+        // A no-site placement passes the completion gate too.
+        assert!(world
+            .construction
+            .as_mut()
+            .expect("construction")
+            .remove_site(open_id));
+        let no_site = world.apply(&move_batch(&[(open_id, 32.0, 64.0, 0)]));
+        let (_, no_site_changed, _, _, _, no_site_entries) = expect_batch_move_result(&no_site);
+        assert!(no_site_changed);
+        assert_eq!(no_site_entries[0].placement.center[2], 64.0);
+        assert!(world.construction.as_ref().unwrap().site(open_id).is_none());
+    }
+
+    #[test]
+    fn move_buildings_is_rate_limited_once_per_batch_and_audited() {
+        let dir = PlacementTempDir::new("batch-rate");
+        let hash = write_test_package(&dir, "townsmith:batch_rate", 1_000.0, None);
+        let mut world = placement_world(&dir);
+        let mut ids = Vec::new();
+        for x in [0.0, 32.0] {
+            let placed = world.apply(&place(&hash, x, 0.0, 0));
+            let (view, ..) = expect_placement_result(&placed);
+            complete_construction_site(&mut world, view.id);
+            ids.push(view.id);
+        }
+        let (id1, id2) = (ids[0], ids[1]);
+        let batch_moves = [(id1, 0.0, 64.0, 0), (id2, 32.0, 64.0, 0)];
+        let first = world.apply(&move_batch(&batch_moves));
+        let (_, changed, _, _, _, _) = expect_batch_move_result(&first);
+        assert!(changed);
+        let audit_before = world.audit_len();
+        let mut accepted_repeats = 0usize;
+        let mut limited = false;
+        for _ in 0..(RATE_BURST_CREDITS * 4) {
+            match world.apply(&move_batch(&batch_moves)) {
+                ServerMessage::MoveBuildingsResult { changed, .. } => {
+                    assert!(!changed);
+                    accepted_repeats += 1;
+                }
+                ServerMessage::Reject { code, .. } if code == codes::RATE_LIMITED => {
+                    limited = true;
+                    break;
+                }
+                other => panic!("unexpected response {other:?}"),
+            }
+        }
+        assert!(
+            limited,
+            "repeated batches must consume the shared rate budget"
+        );
+        // One credit per two-entry batch allows at least the full 40-credit
+        // burst (plus partial replenishment), not one credit per entry.
+        assert!(
+            accepted_repeats >= RATE_BURST_CREDITS as usize,
+            "expected one credit per batch, accepted {accepted_repeats}"
+        );
+        let audit = world.audit_state();
+        let new_entries: Vec<_> = audit
+            .iter()
+            .rev()
+            .take(audit.len().saturating_sub(audit_before))
+            .collect();
+        assert_eq!(new_entries.len(), accepted_repeats + 1);
+        assert!(new_entries
+            .iter()
+            .all(|entry| entry.tag == "move_buildings"));
+        assert_eq!(new_entries[0].code, codes::RATE_LIMITED);
+        assert!(new_entries[1..]
+            .iter()
+            .all(|entry| entry.code == AUDIT_ACCEPTED));
     }
 
     // ---- D-033 settlement build permission ----

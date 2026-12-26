@@ -27,6 +27,7 @@ use townsmith_server::auth::accounts::{
 use townsmith_server::auth::bans::{BanEntry, BanList, IpBanNetwork, IpBanRecord, CLI_CREATED_BY};
 use townsmith_server::auth::AuthError;
 use townsmith_server::bans_smoke::run_bans_smoke;
+use townsmith_server::batch_move_smoke::run_batch_move_smoke;
 use townsmith_server::chat_smoke::run_chat_smoke;
 use townsmith_server::journal::JournalRuntime;
 use townsmith_server::journal_cli;
@@ -3275,7 +3276,7 @@ fn print_usage() {
             "  townsmith-server --status [--json] [--status-file PATH] [--save PATH]\n",
             "  townsmith-server --check-content-registry --content-registry PATH [--content-ids IDS]\n",
             "  townsmith-server --check-content-packs DIR\n",
-            "  townsmith-server --loopback-smoke | --placement-smoke | --move-smoke | --road-width-smoke | --recipe-smoke | --bans-smoke | --live-pricing-smoke |\n",
+            "  townsmith-server --loopback-smoke | --placement-smoke | --move-smoke | --batch-move-smoke | --road-width-smoke | --recipe-smoke | --bans-smoke | --live-pricing-smoke |\n",
             "                 --live-roundtrip-smoke | --dep-activation-smoke | --resume-smoke\n",
             "  townsmith-server --rollback-smoke\n",
             "  townsmith-server --load-smoke [--clients N] [--messages M]\n",
@@ -3805,6 +3806,34 @@ fn main() {
             ),
             Err(error) => {
                 eprintln!("SERVER_MOVE status=error error={error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if has_flag("--batch-move-smoke") {
+        match run_batch_move_smoke() {
+            Ok(report) => println!(
+                "SERVER_BATCH_MOVE status=ok placed={} mixed={} rollback={} duplicate={} limit={} empty={} incomplete={} lock={} policy={} readonly={} unauthorized={} idempotent={} save={} reload={} checksum={}",
+                u8::from(report.placed),
+                u8::from(report.mixed),
+                u8::from(report.rollback),
+                u8::from(report.duplicate),
+                u8::from(report.limit),
+                u8::from(report.empty),
+                u8::from(report.incomplete),
+                u8::from(report.lock),
+                u8::from(report.policy),
+                u8::from(report.readonly),
+                u8::from(report.unauthorized),
+                u8::from(report.idempotent),
+                u8::from(report.save),
+                u8::from(report.reload),
+                report.checksum
+            ),
+            Err(error) => {
+                eprintln!("SERVER_BATCH_MOVE status=error error={error}");
                 std::process::exit(1);
             }
         }

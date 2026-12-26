@@ -7,6 +7,7 @@
 
 pub mod auth;
 pub mod bans_smoke;
+pub mod batch_move_smoke;
 #[cfg(test)]
 mod chat_faults;
 pub mod chat_smoke;
