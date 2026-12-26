@@ -231,6 +231,24 @@ extends Node3D
 ## moved-and-rotated building with refreshed interest view, an idempotent repeat,
 ## and identical markers across two fresh runs.
 ##
+## Building-move UI is another opt-in path: `--move-ui [--move-ui-script ...]`.
+## After the main authoritative interest view it mounts a focusable panel over
+## the bounded viewport building list (id, name, centre, tracked rotation when
+## known, optional recipe), grid-snaps pending targets to the shared 1 m
+## placement grid, rotates in 90° steps, and sends `move_building` only on
+## Apply/Confirm. Script tokens are `select:<id>`, `prev`, `next`,
+## `move:<x>,<z>`, `nudge:<dx>,<dz>`, `rotate:<deg>`, `apply`/`confirm`, and
+## `cancel`. Accepted results validate tick/id/hash/checksums/charge/geometry/
+## rotation, update tracked state only from the payload, refresh `set_interest`,
+## and verify the moved centre in the authoritative view; refusals keep the
+## previous state and surface the code plus message honestly. Keyboard focus
+## (Tab/arrows, Enter/Space/A, Esc/B, A/D building, R rotate) and gamepad focus
+## navigation are supported; the panel has bounded EN/DE a11y text, live
+## status announcements, LTR data rows, RTL root mirroring, and no animations.
+## `scripts/smoke_mp_move_ui.sh` drives a `--move-fixture` completed save twice
+## and asserts identical `MP_MOVE_UI*` markers plus an unchanged no-flag
+## baseline. Without `--move-ui` nothing below runs.
+##
 ## `scripts/smoke_mp_world_tls.sh` mints a development certificate with
 ## `scripts/gen_dev_tls.sh`, starts a TLS listener, and runs this scene twice
 ## with `--tls --ca … --tls-smoke`; it diffs the TLS marker and keeps every
@@ -243,6 +261,7 @@ const InterestRender = preload("res://mp_interest_render.gd")
 const PlacementUI = preload("res://mp_placement_ui.gd")
 const RecipeUIPanel = preload("res://recipe_ui_panel.gd")
 const RoadWidthUIPanel = preload("res://road_width_ui_panel.gd")
+const MoveUIPanel = preload("res://mp_move_ui_panel.gd")
 const ChatScene = preload("res://chat_panel.tscn")
 const TimeVoteScene = preload("res://time_vote_panel.tscn")
 const ResourcePacks = preload("res://resource_packs.gd")
@@ -274,6 +293,10 @@ enum Phase {
 	ROAD_WIDTH_WAIT,
 	ROAD_WIDTH_SNAPSHOT_SENT,
 	ROAD_WIDTH_VIEW_WAIT,
+	MOVE_UI_ACTIVE,
+	MOVE_UI_WAIT,
+	MOVE_UI_SNAPSHOT_SENT,
+	MOVE_UI_VIEW_WAIT,
 	PLACE_SENT,
 	MOVE_SENT,
 	MOVE_SNAPSHOT_SENT,
@@ -535,6 +558,41 @@ const ROAD_WIDTH_VIEW_WIDTH_RANGE := "road_width_view_width_range"
 const ROAD_WIDTH_RESULT_WIDTH_MISSING := "road_width_result_width_missing"
 const ROAD_WIDTH_RESULT_WIDTH_TYPE := "road_width_result_width_type"
 const ROAD_WIDTH_RESULT_WIDTH_RANGE := "road_width_result_width_range"
+
+# Opt-in authoritative building move UI (`--move-ui`). Script actions are
+# `select:<id>`, `prev`, `next`, `move:<x>,<z>` (absolute grid-snapped target),
+# `nudge:<dx>,<dz>` (relative grid steps), `rotate:<deg>`, `apply`/`confirm`,
+# and `cancel`. Local pending targets never mutate the tracked authoritative
+# building; only `apply` sends `move_building` and waits for result or reject.
+const MOVE_UI_MAX_ACTIONS := 64
+const MOVE_UI_GRID_M := 1.0
+const MOVE_UI_MAX_COORD := 1000000.0
+const MOVE_UI_MAX_BUILDING_ID := 1000000000000
+const MOVE_UI_LAYER := 1
+const MOVE_UI_MARGIN := 12.0
+const MOVE_UI_PANEL_WIDTH := 420.0
+const MOVE_UI_A11Y_LIMIT := 120
+const MOVE_UI_A11Y_KEYS := [
+	"panel", "title", "placement", "current", "pending", "status", "hint",
+	"prev_building", "next_building", "nudge_x_minus", "nudge_x_plus",
+	"nudge_z_minus", "nudge_z_plus", "rotate", "apply", "cancel",
+]
+const MOVE_UI_BUTTON_KEYS := [
+	"prev_building", "next_building", "nudge_x_minus", "nudge_x_plus",
+	"nudge_z_minus", "nudge_z_plus", "rotate", "apply", "cancel",
+]
+const MOVE_UI_BUTTON_PATHS := {
+	"prev_building": "MoveUIRows/MoveUISelectRow/MoveUIPrev",
+	"next_building": "MoveUIRows/MoveUISelectRow/MoveUINext",
+	"nudge_x_minus": "MoveUIRows/MoveUIMoveRow/MoveUIXMinus",
+	"nudge_x_plus": "MoveUIRows/MoveUIMoveRow/MoveUIXPlus",
+	"nudge_z_minus": "MoveUIRows/MoveUIMoveRow/MoveUIZMinus",
+	"nudge_z_plus": "MoveUIRows/MoveUIMoveRow/MoveUIZPlus",
+	"rotate": "MoveUIRows/MoveUIRotateRow/MoveUIRotate",
+	"apply": "MoveUIRows/MoveUIActionRow/MoveUIApply",
+	"cancel": "MoveUIRows/MoveUIActionRow/MoveUICancel",
+}
+const MOVE_UI_DATA_KEYS := ["placement", "current", "pending", "status"]
 
 # Opt-in authoritative time-vote path (`--time-vote`). `;`/`|`-separated
 # actions are `call_pause`, `call_resume`, `yes`, `no`, `cancel`, or
@@ -844,6 +902,43 @@ var _road_width_panel_status: Dictionary = {
 }
 var _road_width_marker := ""
 
+# Opt-in building-move UI (`--move-ui`). Inert without the flag.
+var _move_ui := false
+var _move_ui_script := ""
+var _move_ui_actions: Array = []
+var _move_ui_action_index := 0
+var _move_ui_actions_run := 0
+var _move_ui_commands_sent := 0
+var _move_ui_selected_id := 0
+var _move_ui_selected_name := ""
+var _move_ui_pending_x := 0.0
+var _move_ui_pending_z := 0.0
+var _move_ui_pending_rotation := 0
+var _move_ui_inflight_id := 0
+var _move_ui_inflight_x := 0.0
+var _move_ui_inflight_z := 0.0
+var _move_ui_inflight_rotation := 0
+# id -> {center: Vector2, rotation: int, hash: String, placement_checksum:
+# String, world_checksum: String, tick: int}. Updated only from validated
+# move_building_result payloads or the authoritative interest view centre.
+var _move_ui_tracked: Dictionary = {}
+var _move_ui_accepted := 0
+var _move_ui_changed := 0
+var _move_ui_unchanged := 0
+var _move_ui_refused := 0
+var _move_ui_select_refused := 0
+var _move_ui_last_code := ""
+var _move_ui_last_message := ""
+var _move_ui_expected_view_id := 0
+var _move_ui_expected_view_center := Vector2.ZERO
+var _move_ui_panel = null
+var _move_ui_layer: CanvasLayer = null
+var _move_ui_panel_status: Dictionary = {
+	"kind": "idle", "id": 0, "x": 0.0, "z": 0.0, "rotation": 0,
+	"code": "", "message": "",
+}
+var _move_ui_marker := ""
+
 # Opt-in chat (`--chat`) and the passive push listener (`--chat-listen`).
 # Inert without either flag.
 var _chat_enabled := false
@@ -977,6 +1072,9 @@ func _ready() -> void:
 	_road_width_ui = args.has("--road-width-ui")
 	_road_width_ui_script = _arg(args, "--road-width-ui-script", "")
 
+	_move_ui = args.has("--move-ui")
+	_move_ui_script = _arg(args, "--move-ui-script", "")
+
 	_time_vote_peer = args.has("--time-vote-peer")
 	_time_vote_enabled = args.has("--time-vote") or _time_vote_peer
 	_time_vote_script = _arg(args, "--time-vote-script", DEFAULT_TIME_VOTE_SCRIPT)
@@ -1014,6 +1112,7 @@ func _ready() -> void:
 		or _time_vote_enabled
 		or _recipe_ui
 		or _road_width_ui
+		or _move_ui
 		or _reuse_world
 		or _skip_roads
 	):
@@ -1104,6 +1203,7 @@ func _ready() -> void:
 		return
 	if _move_enabled and (
 		_place_ui or _settlement_ui or _chat_enabled or _recipe_ui or _road_width_ui
+		or _move_ui
 	):
 		_fail("invalid_move")
 		return
@@ -1113,6 +1213,8 @@ func _ready() -> void:
 	if _recipe_ui and not _prepare_recipe_ui():
 		return
 	if _road_width_ui and not _prepare_road_width_ui():
+		return
+	if _move_ui and not _prepare_move_ui():
 		return
 	if _place_ui and not _prepare_place_ui():
 		return
@@ -1237,7 +1339,7 @@ func _apply_resource_texture(material: StandardMaterial3D, key: String) -> void:
 ## Validate the opt-in placement UI arguments before opening the socket. The
 ## script is parsed up front so a typo fails fast with a stable marker.
 func _prepare_place_ui() -> bool:
-	if _recipe_ui or _road_width_ui or not _place_hash.is_empty():
+	if _recipe_ui or _road_width_ui or _move_ui or not _place_hash.is_empty():
 		_fail("place_ui_conflict")
 		return false
 	if _library_root.strip_edges().is_empty():
@@ -1283,6 +1385,7 @@ func _prepare_recipe_ui() -> bool:
 		or _move_enabled
 		or _content_definition_enabled
 		or _road_width_ui
+		or _move_ui
 		or _reuse_world
 		or _skip_roads
 	):
@@ -1384,6 +1487,7 @@ func _prepare_road_width_ui() -> bool:
 		or _move_enabled
 		or _content_definition_enabled
 		or _recipe_ui
+		or _move_ui
 		or _reuse_world
 	):
 		_fail("road_width_ui_conflict")
@@ -1465,6 +1569,149 @@ func _build_road_width_panel() -> void:
 	_road_width_panel.set_locale(str(_i18n.locale()))
 	_road_width_panel.apply_direction(ui_direction())
 
+## Validate the opt-in building-move UI arguments and build the panel before
+## the socket opens. The parsed script controls only local selection/edits and
+## apply actions; no command is sent until an `apply`/`confirm` action runs.
+func _prepare_move_ui() -> bool:
+	if (
+		_place_ui
+		or not _place_hash.is_empty()
+		or _chat_enabled
+		or _settlement_ui
+		or _time_vote_enabled
+		or _move_enabled
+		or _content_definition_enabled
+		or _recipe_ui
+		or _road_width_ui
+		or _reuse_world
+		or _skip_roads
+	):
+		_fail("move_ui_conflict")
+		return false
+	var parsed := _parse_move_ui_script(_move_ui_script)
+	if not bool(parsed.get("ok", false)):
+		_fail("move_ui_script_%s" % str(parsed.get("error", "invalid")))
+		return false
+	_move_ui_actions = parsed.get("actions", [])
+	if _move_ui_actions.size() > MOVE_UI_MAX_ACTIONS:
+		_fail("move_ui_script_too_long")
+		return false
+	if _smoke and _move_ui_actions.is_empty():
+		_fail("move_ui_script_empty")
+		return false
+	_build_move_ui_panel()
+	return true
+
+## Parse `select:<id>;prev;next;move:<x>,<z>;nudge:<dx>,<dz>;rotate:<deg>;
+## apply|confirm;cancel` (also `|`-separated). Coordinates are finite and
+## bounded to ±1,000,000 m, then snapped to the shared 1 m placement grid;
+## rotations must be multiples of 90° and normalize to 0/90/180/270.
+func _parse_move_ui_script(text: String) -> Dictionary:
+	var actions: Array = []
+	if text.strip_edges().is_empty():
+		return {"ok": true, "error": "", "actions": actions}
+	var normalized := text.replace("|", ";")
+	for raw in normalized.split(";", true):
+		var token := str(raw).strip_edges()
+		if token.is_empty():
+			return {"ok": false, "error": "empty_action", "actions": []}
+		if token == "apply" or token == "confirm" or token == "cancel" \
+				or token == "prev" or token == "next":
+			var kind := "apply" if token == "confirm" else token
+			actions.append({"kind": kind})
+			continue
+		if token.begins_with("select:"):
+			var id_text := token.substr(7).strip_edges()
+			if not id_text.is_valid_int():
+				return {"ok": false, "error": "select_invalid", "actions": []}
+			var placement_id := id_text.to_int()
+			if placement_id < 1 or placement_id > MOVE_UI_MAX_BUILDING_ID:
+				return {"ok": false, "error": "select_invalid", "actions": []}
+			actions.append({"kind": "select", "id": placement_id})
+			continue
+		if token.begins_with("move:"):
+			var move_parts := token.substr(5).split(",", true)
+			if move_parts.size() != 2:
+				return {"ok": false, "error": "move_invalid", "actions": []}
+			var move_x := _parse_move_ui_coord(str(move_parts[0]))
+			var move_z := _parse_move_ui_coord(str(move_parts[1]))
+			if not bool(move_x.get("ok", false)) or not bool(move_z.get("ok", false)):
+				return {"ok": false, "error": "move_invalid", "actions": []}
+			actions.append({
+				"kind": "move",
+				"x": float(move_x.get("value", 0.0)),
+				"z": float(move_z.get("value", 0.0)),
+			})
+			continue
+		if token.begins_with("nudge:"):
+			var nudge_parts := token.substr(6).split(",", true)
+			if nudge_parts.size() != 2:
+				return {"ok": false, "error": "nudge_invalid", "actions": []}
+			var dx_text := str(nudge_parts[0]).strip_edges()
+			var dz_text := str(nudge_parts[1]).strip_edges()
+			if not dx_text.is_valid_int() or not dz_text.is_valid_int():
+				return {"ok": false, "error": "nudge_invalid", "actions": []}
+			var dx := dx_text.to_int()
+			var dz := dz_text.to_int()
+			if absi(dx) > 1000000 or absi(dz) > 1000000:
+				return {"ok": false, "error": "nudge_invalid", "actions": []}
+			actions.append({"kind": "nudge", "dx": dx, "dz": dz})
+			continue
+		if token.begins_with("rotate:"):
+			var rotation_text := token.substr(7).strip_edges()
+			if not rotation_text.is_valid_int():
+				return {"ok": false, "error": "rotate_invalid", "actions": []}
+			var rotation := PlacementUI.canonical_rotation(rotation_text.to_int())
+			if rotation < 0:
+				return {"ok": false, "error": "rotate_invalid", "actions": []}
+			actions.append({"kind": "rotate", "rotation": rotation})
+			continue
+		return {"ok": false, "error": "action_invalid", "actions": []}
+	if actions.size() > MOVE_UI_MAX_ACTIONS:
+		return {"ok": false, "error": "too_long", "actions": []}
+	return {"ok": true, "error": "", "actions": actions}
+
+## Parse and grid-snap one absolute target coordinate for `move:<x>,<z>`.
+func _parse_move_ui_coord(text: String) -> Dictionary:
+	var trimmed := text.strip_edges()
+	if trimmed.is_empty() or not trimmed.is_valid_float():
+		return {"ok": false, "value": 0.0}
+	var value := trimmed.to_float()
+	if not is_finite(value) or absf(value) > MOVE_UI_MAX_COORD:
+		return {"ok": false, "value": 0.0}
+	var snapped := clampf(
+		roundf(value / MOVE_UI_GRID_M) * MOVE_UI_GRID_M,
+		-MOVE_UI_MAX_COORD,
+		MOVE_UI_MAX_COORD,
+	)
+	return {"ok": true, "value": snapped}
+
+func _build_move_ui_panel() -> void:
+	_move_ui_layer = CanvasLayer.new()
+	_move_ui_layer.name = "WorldClientMoveUI"
+	_move_ui_layer.layer = MOVE_UI_LAYER
+	add_child(_move_ui_layer)
+	_move_ui_panel = MoveUIPanel.new()
+	_move_ui_panel.name = "WorldClientMoveUIPanel"
+	_move_ui_panel.anchor_left = 1.0
+	_move_ui_panel.anchor_right = 1.0
+	_move_ui_panel.anchor_top = 0.0
+	_move_ui_panel.anchor_bottom = 0.0
+	_move_ui_panel.offset_left = -MOVE_UI_PANEL_WIDTH - MOVE_UI_MARGIN
+	_move_ui_panel.offset_right = -MOVE_UI_MARGIN
+	_move_ui_panel.offset_top = MOVE_UI_MARGIN
+	_move_ui_panel.offset_bottom = MOVE_UI_MARGIN
+	_move_ui_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_move_ui_panel.grow_vertical = Control.GROW_DIRECTION_END
+	_move_ui_panel.visible = false
+	_move_ui_layer.add_child(_move_ui_panel)
+	_move_ui_panel.building_step_requested.connect(_on_move_ui_building_step_requested)
+	_move_ui_panel.pending_changed.connect(_on_move_ui_pending_changed)
+	_move_ui_panel.apply_requested.connect(_on_move_ui_apply_requested)
+	_move_ui_panel.cancel_requested.connect(_on_move_ui_cancel_requested)
+	_move_ui_panel.set_locale(str(_i18n.locale()))
+	_move_ui_panel.apply_direction(ui_direction())
+
 ## Extend the shared `PlacementUI.parse_script` grammar with `lock`, `unlock`,
 ## and `locks`, plus optional `lock:<hash>`/`unlock:<hash>` targets. The tokens
 ## are parsed as `cancel` so the shared parser owns every other validation and
@@ -1522,7 +1769,7 @@ func _prepare_chat() -> bool:
 		_fail("chat_mode_conflict")
 		return false
 	if _chat_reconnect:
-		if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty():
+		if _place_ui or _recipe_ui or _road_width_ui or _move_ui or not _place_hash.is_empty():
 			_fail("chat_conflict")
 			return false
 		if _chat_script_given:
@@ -1541,7 +1788,7 @@ func _prepare_chat() -> bool:
 			_mount_chat_panel()
 		return true
 	if _chat_listen:
-		if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty() or _chat_script_given:
+		if _place_ui or _recipe_ui or _road_width_ui or _move_ui or not _place_hash.is_empty() or _chat_script_given:
 			_fail("chat_listen_conflict")
 			return false
 		if _chat_expect.strip_edges().is_empty():
@@ -1561,7 +1808,7 @@ func _prepare_chat() -> bool:
 		_fail("chat_script_invalid")
 		return false
 	_chat_actions = parsed.get("actions", [])
-	if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty():
+	if _place_ui or _recipe_ui or _road_width_ui or _move_ui or not _place_hash.is_empty():
 		_fail("chat_conflict")
 		return false
 	_chat_panel.command_issued.connect(_on_chat_command)
@@ -1619,7 +1866,7 @@ func _mount_chat_panel() -> void:
 ## marker. Settlement mode skips the zero-view probe, so it cannot be combined
 ## with the placement/chat modes that own the post-view flow.
 func _prepare_settlement_ui() -> bool:
-	if _place_ui or _recipe_ui or _road_width_ui or not _place_hash.is_empty() or _chat_enabled:
+	if _place_ui or _recipe_ui or _road_width_ui or _move_ui or not _place_hash.is_empty() or _chat_enabled:
 		_fail("settlement_ui_conflict")
 		return false
 	var parsed := _parse_settlement_script(_settlement_script)
@@ -1822,6 +2069,7 @@ func _prepare_time_vote() -> bool:
 		or _move_enabled
 		or _recipe_ui
 		or _road_width_ui
+		or _move_ui
 	):
 		_fail("time_vote_conflict")
 		return false
@@ -2695,6 +2943,8 @@ func _process(_delta: float) -> void:
 		# time out normally.
 		if _place_ui and _phase == Phase.UI_ACTIVE and _place_ui_script.is_empty():
 			_arm_deadline(_timeout_ms)
+		elif _move_ui and _phase == Phase.MOVE_UI_ACTIVE and _move_ui_actions.is_empty():
+			_arm_deadline(_timeout_ms)
 		elif _chat_listen and _phase == Phase.CHAT_LISTEN:
 			_fail("chat_push_timeout")
 			return
@@ -3182,6 +3432,20 @@ func _on_snapshot(message: Dictionary) -> void:
 		_arm_deadline(_timeout_ms)
 		return
 
+	if _phase == Phase.MOVE_UI_SNAPSHOT_SENT:
+		if not _check_view_snapshot(message, tick, checksum, _center, _radius_m):
+			return
+		_visible_roads = int(message.get("visible_roads", -1))
+		if _visible_roads != ROAD_PLAN.size():
+			_fail("move_ui_visible_roads_%d" % _visible_roads)
+			return
+		_store_snapshot(tick, population, balance, checksum, paused)
+		_set_status("Move refresh snapshot received; awaiting the detail view.")
+		_refresh_hud()
+		_phase = Phase.MOVE_UI_VIEW_WAIT
+		_arm_deadline(_timeout_ms)
+		return
+
 	if _phase == Phase.UI_SNAPSHOT_SENT:
 		if not _check_view_snapshot(message, tick, checksum, _ui_center, _radius_m):
 			return
@@ -3279,6 +3543,7 @@ func _on_interest_view(message: Dictionary) -> void:
 		and _phase != Phase.TIME_VOTE_VIEW_WAIT
 		and _phase != Phase.RECIPE_VIEW_WAIT
 		and _phase != Phase.ROAD_WIDTH_VIEW_WAIT
+		and _phase != Phase.MOVE_UI_VIEW_WAIT
 	):
 		_fail("interest_view_in_%s" % _phase_name())
 		return
@@ -3366,6 +3631,14 @@ func _on_interest_view(message: Dictionary) -> void:
 		_road_width_advance()
 		return
 
+	if _phase == Phase.MOVE_UI_VIEW_WAIT:
+		if not _assert_move_ui_refresh():
+			return
+		_phase = Phase.MOVE_UI_ACTIVE
+		_arm_deadline(_timeout_ms)
+		_move_ui_advance()
+		return
+
 	if _phase == Phase.UI_VIEW_WAIT:
 		if not _assert_ui_view():
 			return
@@ -3399,6 +3672,9 @@ func _on_interest_view(message: Dictionary) -> void:
 		elif _road_width_ui:
 			if not _assert_road_width_main_view():
 				return
+		elif _move_ui:
+			if not _assert_move_ui_main_view():
+				return
 		elif _fixture_world:
 			if not _assert_fixture_main_view():
 				return
@@ -3416,6 +3692,9 @@ func _on_interest_view(message: Dictionary) -> void:
 			return
 		if _road_width_ui:
 			_road_width_begin()
+			return
+		if _move_ui:
+			_move_ui_begin()
 			return
 		if _settlement_ui:
 			_settlement_begin()
@@ -3578,6 +3857,9 @@ func _send_move() -> void:
 ## refresh the interest view before printing the deterministic move marker.
 ## The client never predicts the move or mutates local state before this.
 func _on_move_building_result(message: Dictionary) -> void:
+	if _move_ui:
+		_on_move_ui_result(message)
+		return
 	if _place_ui:
 		_on_ui_move_result(message)
 		return
@@ -3696,6 +3978,9 @@ func _on_reject(message: Dictionary) -> void:
 		return
 	if _road_width_ui and _phase == Phase.ROAD_WIDTH_WAIT:
 		_on_road_width_reject(message)
+		return
+	if _move_ui and _phase == Phase.MOVE_UI_WAIT:
+		_on_move_ui_reject(message)
 		return
 	if _phase == Phase.SETTLEMENT_UPDATE_WAIT:
 		var code := str(message.get("code", "missing"))
@@ -4810,6 +5095,850 @@ func _on_road_width_cancel_requested() -> void:
 	if not _road_width_ui or _phase != Phase.ROAD_WIDTH_ACTIVE or not _road_width_actions.is_empty():
 		return
 	_road_width_finish()
+
+# --- Opt-in building-move UI (`--move-ui`) ---------------------------------
+
+func _move_ui_marker_text(value: String) -> String:
+	return value.replace("\n", " ").replace("\r", " ").replace("\t", " ").strip_edges()
+
+func _move_ui_find_building(placement_id: int) -> Dictionary:
+	for building in _buildings:
+		if int(building.get("id", 0)) == placement_id:
+			return building
+	return {}
+
+func _move_ui_selected_index() -> int:
+	for index in range(_buildings.size()):
+		if int(_buildings[index].get("id", 0)) == _move_ui_selected_id:
+			return index
+	return -1
+
+func _move_ui_current_center(placement_id: int) -> Vector2:
+	if _move_ui_tracked.has(placement_id):
+		var tracked: Dictionary = _move_ui_tracked[placement_id]
+		return tracked.get("center", Vector2.ZERO)
+	var building := _move_ui_find_building(placement_id)
+	if not building.is_empty():
+		return building.get("center", Vector2.ZERO)
+	return Vector2.ZERO
+
+func _move_ui_current_rotation(placement_id: int) -> Dictionary:
+	if _move_ui_tracked.has(placement_id):
+		var tracked: Dictionary = _move_ui_tracked[placement_id]
+		return {"known": true, "rotation": int(tracked.get("rotation", 0))}
+	return {"known": false, "rotation": 0}
+
+func _move_ui_recipe(placement_id: int) -> String:
+	var building := _move_ui_find_building(placement_id)
+	if building.is_empty():
+		return ""
+	return str(building.get("recipe_id", ""))
+
+func _move_ui_refresh_panel() -> void:
+	if _move_ui_panel == null:
+		return
+	var center := Vector2.ZERO
+	if _move_ui_selected_id > 0:
+		center = _move_ui_current_center(_move_ui_selected_id)
+	var rotation_info := _move_ui_current_rotation(_move_ui_selected_id)
+	_move_ui_panel.set_state(
+		_move_ui_selected_id,
+		_move_ui_selected_name,
+		center,
+		int(rotation_info.get("rotation", 0)),
+		bool(rotation_info.get("known", false)),
+		_move_ui_recipe(_move_ui_selected_id),
+		_move_ui_pending_x,
+		_move_ui_pending_z,
+		_move_ui_pending_rotation,
+		_move_ui_selected_index(),
+		_buildings.size(),
+	)
+	_move_ui_panel.set_status(
+		str(_move_ui_panel_status.get("kind", "idle")),
+		int(_move_ui_panel_status.get("id", 0)),
+		float(_move_ui_panel_status.get("x", 0.0)),
+		float(_move_ui_panel_status.get("z", 0.0)),
+		int(_move_ui_panel_status.get("rotation", 0)),
+		str(_move_ui_panel_status.get("code", "")),
+		str(_move_ui_panel_status.get("message", "")),
+	)
+
+func _move_ui_set_panel_status(
+	kind: String,
+	placement_id: int = 0,
+	x: float = 0.0,
+	z: float = 0.0,
+	rotation_deg: int = 0,
+	code: String = "",
+	message: String = "",
+) -> void:
+	_move_ui_panel_status = {
+		"kind": kind,
+		"id": placement_id,
+		"x": x,
+		"z": z,
+		"rotation": rotation_deg,
+		"code": code,
+		"message": message,
+	}
+	_move_ui_refresh_panel()
+
+func _move_ui_begin() -> void:
+	_move_ui_action_index = 0
+	_move_ui_actions_run = 0
+	_move_ui_commands_sent = 0
+	_move_ui_accepted = 0
+	_move_ui_changed = 0
+	_move_ui_unchanged = 0
+	_move_ui_refused = 0
+	_move_ui_select_refused = 0
+	_move_ui_last_code = ""
+	_move_ui_last_message = ""
+	_move_ui_selected_id = 0
+	_move_ui_selected_name = ""
+	_move_ui_pending_x = 0.0
+	_move_ui_pending_z = 0.0
+	_move_ui_pending_rotation = 0
+	_move_ui_inflight_id = 0
+	_move_ui_inflight_x = 0.0
+	_move_ui_inflight_z = 0.0
+	_move_ui_inflight_rotation = 0
+	_move_ui_tracked = {}
+	_move_ui_expected_view_id = 0
+	_move_ui_expected_view_center = Vector2.ZERO
+	if _buildings.is_empty():
+		_fail("move_ui_no_buildings")
+		return
+	_move_ui_apply_selection(_buildings[0], false)
+	if _move_ui_panel != null:
+		_move_ui_panel.open()
+	_phase = Phase.MOVE_UI_ACTIVE
+	_arm_deadline(_timeout_ms)
+	_move_ui_set_panel_status("idle")
+	_set_status("Move UI ready.")
+	_refresh_hud()
+	if _move_ui_actions.is_empty():
+		return
+	_move_ui_advance()
+
+## Run one local/scripted move-UI action. `apply` blocks in MOVE_UI_WAIT or
+## MOVE_UI_SNAPSHOT_SENT until the server result/reject and refresh finish;
+## `cancel` disconnects without sending a move command.
+func _move_ui_advance() -> void:
+	if _finished or not _move_ui or _phase != Phase.MOVE_UI_ACTIVE:
+		return
+	if _move_ui_action_index >= _move_ui_actions.size():
+		if _move_ui_actions.is_empty():
+			_arm_deadline(_timeout_ms)
+			return
+		_move_ui_finish()
+		return
+	var action: Dictionary = _move_ui_actions[_move_ui_action_index]
+	_move_ui_action_index += 1
+	_move_ui_actions_run += 1
+	match str(action.get("kind", "")):
+		"select":
+			_move_ui_select_action(int(action.get("id", 0)))
+		"prev":
+			_move_ui_step_action(-1)
+		"next":
+			_move_ui_step_action(1)
+		"move":
+			_move_ui_move_action(
+				float(action.get("x", 0.0)), float(action.get("z", 0.0))
+			)
+		"nudge":
+			_move_ui_nudge_action(int(action.get("dx", 0)), int(action.get("dz", 0)))
+		"rotate":
+			_move_ui_rotate_action(int(action.get("rotation", 0)))
+		"apply":
+			_move_ui_apply()
+		"cancel":
+			_move_ui_finish()
+		_:
+			_fail("move_ui_action_invalid")
+
+func _move_ui_apply_selection(building: Dictionary, emit_marker: bool) -> void:
+	var placement_id := int(building.get("id", 0))
+	var name := str(building.get("name", ""))
+	var center := _move_ui_current_center(placement_id)
+	var rotation_info := _move_ui_current_rotation(placement_id)
+	var recipe_id := str(building.get("recipe_id", ""))
+	_move_ui_selected_id = placement_id
+	_move_ui_selected_name = name
+	_move_ui_pending_x = clampf(
+		roundf(center.x / MOVE_UI_GRID_M) * MOVE_UI_GRID_M,
+		-MOVE_UI_MAX_COORD,
+		MOVE_UI_MAX_COORD,
+	)
+	_move_ui_pending_z = clampf(
+		roundf(center.y / MOVE_UI_GRID_M) * MOVE_UI_GRID_M,
+		-MOVE_UI_MAX_COORD,
+		MOVE_UI_MAX_COORD,
+	)
+	_move_ui_pending_rotation = (
+		int(rotation_info.get("rotation", 0))
+		if bool(rotation_info.get("known", false))
+		else 0
+	)
+	_move_ui_set_panel_status("idle")
+	if emit_marker:
+		var rotation_text := (
+			str(_move_ui_pending_rotation)
+			if bool(rotation_info.get("known", false))
+			else "-"
+		)
+		print((
+			"MP_MOVE_UI_SELECT status=ok id=%d name=%s center=%.1f,%.1f"
+			+ " rotation=%s recipe=%s count=%d index=%d"
+		) % [
+			placement_id,
+			_move_ui_marker_text(name),
+			center.x,
+			center.y,
+			rotation_text,
+			recipe_id if not recipe_id.is_empty() else "-",
+			_buildings.size(),
+			_move_ui_selected_index(),
+		])
+	_refresh_hud()
+
+func _move_ui_select_action(placement_id: int) -> void:
+	var building := _move_ui_find_building(placement_id)
+	if building.is_empty():
+		_move_ui_refuse_selection(placement_id)
+		_move_ui_advance()
+		return
+	_move_ui_apply_selection(building, true)
+	_set_status("Move UI: building #%d selected." % placement_id)
+	_move_ui_advance()
+
+func _move_ui_refuse_selection(placement_id: int) -> void:
+	_move_ui_select_refused += 1
+	_move_ui_last_code = "MOVE_UNKNOWN_PLACEMENT"
+	_move_ui_last_message = ""
+	_move_ui_set_panel_status(
+		"select_refused", placement_id, 0.0, 0.0, 0, "MOVE_UNKNOWN_PLACEMENT", ""
+	)
+	_set_status("Move UI: selection refused for #%d." % placement_id)
+	_refresh_hud()
+	print(
+		"MP_MOVE_UI_SELECT_REFUSED status=ok id=%d code=MOVE_UNKNOWN_PLACEMENT"
+		% placement_id
+	)
+
+func _move_ui_step_action(step: int) -> void:
+	if _buildings.is_empty():
+		_fail("move_ui_no_buildings")
+		return
+	var index := _move_ui_selected_index()
+	if index < 0:
+		index = 0 if step >= 0 else _buildings.size() - 1
+	else:
+		index = posmod(index + step, _buildings.size())
+	_move_ui_apply_selection(_buildings[index], true)
+	_set_status("Move UI: building #%d selected." % _move_ui_selected_id)
+	_move_ui_advance()
+
+func _move_ui_apply_pending(
+	x: float, z: float, rotation_deg: int, emit_marker: bool
+) -> void:
+	if _move_ui_selected_id < 1:
+		_fail("move_ui_no_selection")
+		return
+	if not is_finite(x) or not is_finite(z):
+		_fail("move_ui_target_invalid")
+		return
+	var rotation := PlacementUI.canonical_rotation(rotation_deg)
+	if rotation < 0:
+		_fail("move_ui_rotation_invalid")
+		return
+	_move_ui_pending_x = clampf(
+		roundf(x / MOVE_UI_GRID_M) * MOVE_UI_GRID_M,
+		-MOVE_UI_MAX_COORD,
+		MOVE_UI_MAX_COORD,
+	)
+	_move_ui_pending_z = clampf(
+		roundf(z / MOVE_UI_GRID_M) * MOVE_UI_GRID_M,
+		-MOVE_UI_MAX_COORD,
+		MOVE_UI_MAX_COORD,
+	)
+	_move_ui_pending_rotation = rotation
+	_move_ui_set_panel_status(
+		"pending",
+		_move_ui_selected_id,
+		_move_ui_pending_x,
+		_move_ui_pending_z,
+		_move_ui_pending_rotation,
+	)
+	_set_status("Move UI: pending target not sent.")
+	_refresh_hud()
+	if emit_marker:
+		print((
+			"MP_MOVE_UI_PENDING status=ok id=%d x=%.1f z=%.1f rotation=%d"
+			+ " applied=0"
+		) % [
+			_move_ui_selected_id,
+			_move_ui_pending_x,
+			_move_ui_pending_z,
+			_move_ui_pending_rotation,
+		])
+
+func _move_ui_move_action(x: float, z: float) -> void:
+	_move_ui_apply_pending(x, z, _move_ui_pending_rotation, true)
+	_move_ui_advance()
+
+func _move_ui_nudge_action(dx: int, dz: int) -> void:
+	_move_ui_apply_pending(
+		_move_ui_pending_x + float(dx) * MOVE_UI_GRID_M,
+		_move_ui_pending_z + float(dz) * MOVE_UI_GRID_M,
+		_move_ui_pending_rotation,
+		true,
+	)
+	_move_ui_advance()
+
+func _move_ui_rotate_action(rotation_deg: int) -> void:
+	_move_ui_apply_pending(
+		_move_ui_pending_x, _move_ui_pending_z, rotation_deg, true
+	)
+	_move_ui_advance()
+
+func _move_ui_apply() -> void:
+	if _move_ui_selected_id < 1:
+		_fail("move_ui_no_selection")
+		return
+	if (
+		not is_finite(_move_ui_pending_x)
+		or not is_finite(_move_ui_pending_z)
+		or absf(_move_ui_pending_x) > MOVE_UI_MAX_COORD
+		or absf(_move_ui_pending_z) > MOVE_UI_MAX_COORD
+	):
+		_fail("move_ui_target_invalid")
+		return
+	_move_ui_inflight_id = _move_ui_selected_id
+	_move_ui_inflight_x = _move_ui_pending_x
+	_move_ui_inflight_z = _move_ui_pending_z
+	_move_ui_inflight_rotation = _move_ui_pending_rotation
+	_set_status("Sending move for building #%d." % _move_ui_inflight_id)
+	if not _send({
+		"type": "move_building",
+		"placement_id": _move_ui_inflight_id,
+		"x": float(_move_ui_inflight_x),
+		"z": float(_move_ui_inflight_z),
+		"rotation": _move_ui_inflight_rotation,
+	}):
+		return
+	_move_ui_commands_sent += 1
+	_phase = Phase.MOVE_UI_WAIT
+	_arm_deadline(_timeout_ms)
+
+## Accept one authoritative `move_building_result`. Every protocol field is
+## validated before any local state changes; an exact idempotent repeat must
+## keep the same tick, placement, and checksums. Tracked state is updated only
+## from this validated payload, then the client refreshes `set_interest`.
+func _on_move_ui_result(message: Dictionary) -> void:
+	if not _move_ui or _phase != Phase.MOVE_UI_WAIT:
+		_fail("move_ui_result_in_%s" % _phase_name())
+		return
+	var placement_id := _move_ui_inflight_id
+	var expected_x := _move_ui_inflight_x
+	var expected_z := _move_ui_inflight_z
+	var expected_rotation := _move_ui_inflight_rotation
+	var tick := int(message.get("tick", -1))
+	if tick != _last_tick and tick != _last_tick + 1:
+		_fail("move_ui_tick_%d_after_%d" % [tick, _last_tick])
+		return
+	var echoed_id := int(message.get("placement_id", 0))
+	if echoed_id != placement_id:
+		_fail("move_ui_id_%d" % echoed_id)
+		return
+	var blueprint_hash := str(message.get("blueprint_hash", ""))
+	if _canonical_place_hash(blueprint_hash) != blueprint_hash:
+		_fail("move_ui_hash")
+		return
+	var tracked_prior: Dictionary = _move_ui_tracked.get(placement_id, {})
+	if (
+		not tracked_prior.is_empty()
+		and str(tracked_prior.get("hash", "")) != blueprint_hash
+	):
+		_fail("move_ui_hash_mismatch")
+		return
+	var placement_checksum := str(message.get("placement_checksum", ""))
+	var world_checksum := str(message.get("world_checksum", ""))
+	if not _is_hex16(placement_checksum) or not _is_hex16(world_checksum):
+		_fail("move_ui_checksums")
+		return
+	var charge_raw: Variant = message.get("charge", null)
+	if typeof(charge_raw) != TYPE_INT and typeof(charge_raw) != TYPE_FLOAT:
+		_fail("move_ui_charge")
+		return
+	var charge := float(charge_raw)
+	if not is_finite(charge) or absf(charge) > 0.0001:
+		_fail("move_ui_charge")
+		return
+	var view_raw: Variant = message.get("placement", null)
+	if typeof(view_raw) != TYPE_DICTIONARY:
+		_fail("move_ui_view")
+		return
+	var view: Dictionary = view_raw
+	if int(view.get("id", 0)) != placement_id:
+		_fail("move_ui_view_id")
+		return
+	if str(view.get("blueprint_hash", "")) != blueprint_hash:
+		_fail("move_ui_view_hash")
+		return
+	var center := _finite_array(view.get("center", null), 3)
+	var footprint := _finite_array(view.get("footprint_m", null), 2)
+	var bounds := _finite_array(view.get("bounds_m", null), 3)
+	if center.is_empty() or footprint.is_empty() or bounds.is_empty():
+		_fail("move_ui_view_geometry")
+		return
+	if float(footprint[0]) <= 0.0 or float(footprint[1]) <= 0.0 or float(bounds[1]) <= 0.0:
+		_fail("move_ui_view_geometry_size")
+		return
+	var rotation_raw: Variant = view.get("rotation_deg", null)
+	if typeof(rotation_raw) != TYPE_INT and typeof(rotation_raw) != TYPE_FLOAT:
+		_fail("move_ui_view_rotation")
+		return
+	var rotation_value := float(rotation_raw)
+	if not is_finite(rotation_value) or rotation_value != floorf(rotation_value):
+		_fail("move_ui_view_rotation")
+		return
+	var rotation_deg := int(rotation_value)
+	if rotation_deg < 0 or rotation_deg > 270 or rotation_deg % 90 != 0:
+		_fail("move_ui_view_rotation")
+		return
+	var moved_center := Vector2(float(center[0]), float(center[2]))
+	if not moved_center.is_equal_approx(Vector2(expected_x, expected_z)):
+		_fail("move_ui_view_center")
+		return
+	var expected_canonical := PlacementUI.canonical_rotation(expected_rotation)
+	if rotation_deg != expected_canonical:
+		_fail("move_ui_view_rotation_echo")
+		return
+	var changed := tick != _last_tick
+	if not changed:
+		if tracked_prior.is_empty():
+			_fail("move_ui_tick_%d_after_%d" % [tick, _last_tick])
+			return
+		var prior_center: Vector2 = tracked_prior.get("center", Vector2.ZERO)
+		if (
+			not prior_center.is_equal_approx(moved_center)
+			or int(tracked_prior.get("rotation", -1)) != rotation_deg
+		):
+			_fail("move_ui_noop_mismatch")
+			return
+		if (
+			str(tracked_prior.get("placement_checksum", "")) != placement_checksum
+			or _last_checksum != world_checksum
+		):
+			_fail("move_ui_noop_checksums")
+			return
+
+	_move_ui_tracked[placement_id] = {
+		"center": moved_center,
+		"rotation": rotation_deg,
+		"hash": blueprint_hash,
+		"placement_checksum": placement_checksum,
+		"world_checksum": world_checksum,
+		"tick": tick,
+	}
+	var building := _move_ui_find_building(placement_id)
+	if not building.is_empty():
+		_move_ui_selected_name = str(building.get("name", ""))
+	_move_ui_inflight_id = 0
+	_move_ui_inflight_x = 0.0
+	_move_ui_inflight_z = 0.0
+	_move_ui_inflight_rotation = 0
+	_move_ui_expected_view_id = placement_id
+	_move_ui_expected_view_center = moved_center
+	_move_ui_accepted += 1
+	if changed:
+		_move_ui_changed += 1
+	else:
+		_move_ui_unchanged += 1
+	_move_ui_last_code = ""
+	_move_ui_last_message = ""
+	_store_snapshot(tick, _last_population, _last_balance, world_checksum)
+	_move_ui_set_panel_status(
+		"accepted" if changed else "unchanged",
+		placement_id,
+		moved_center.x,
+		moved_center.y,
+		rotation_deg,
+	)
+	_set_status(
+		"Move accepted; refreshing the authoritative view."
+		if changed
+		else "Move unchanged; refreshing the authoritative view."
+	)
+	_refresh_hud()
+	print((
+		"MP_MOVE_UI_RESULT status=ok id=%d x=%.1f z=%.1f rotation=%d"
+		+ " changed=%s charge=0 blueprint_hash=%s placement_checksum=%s"
+		+ " world_checksum=%s tick=%d"
+	) % [
+		placement_id,
+		moved_center.x,
+		moved_center.y,
+		rotation_deg,
+		"true" if changed else "false",
+		blueprint_hash,
+		placement_checksum,
+		world_checksum,
+		tick,
+	])
+	if not _send({
+		"type": "set_interest",
+		"center_x": _center.x,
+		"center_z": _center.y,
+		"radius_m": _radius_m,
+	}):
+		return
+	_phase = Phase.MOVE_UI_SNAPSHOT_SENT
+	_arm_deadline(_timeout_ms)
+
+## Validate the refreshed interest view reports the moved building at the
+## accepted centre when it falls inside the viewport. The view is authoritative
+## for the building list/name/recipe; rotation stays from the validated result.
+func _assert_move_ui_refresh() -> bool:
+	var placement_id := _move_ui_expected_view_id
+	if placement_id == 0:
+		return true
+	var expected_center := _move_ui_expected_view_center
+	_move_ui_expected_view_id = 0
+	var building := _move_ui_find_building(placement_id)
+	var in_range := expected_center.distance_to(_view_center) <= _radius_m + 0.0001
+	if building.is_empty():
+		if in_range:
+			_fail("move_ui_refresh_missing_building")
+			return false
+	else:
+		var view_center: Vector2 = building.get("center", Vector2.ZERO)
+		if not view_center.is_equal_approx(expected_center):
+			_fail("move_ui_refresh_center")
+			return false
+	if not building.is_empty() and placement_id == _move_ui_selected_id:
+		_move_ui_selected_name = str(building.get("name", ""))
+	_move_ui_refresh_panel()
+	return true
+
+## Server refusal: record the stable code and message, keep the previous
+## authoritative centre/rotation/checksums and pending target unchanged, and
+## continue the script.
+func _on_move_ui_reject(message: Dictionary) -> void:
+	var code := str(message.get("code", "missing"))
+	var detail := str(message.get("message", ""))
+	var placement_id := _move_ui_inflight_id
+	var x := _move_ui_inflight_x
+	var z := _move_ui_inflight_z
+	var rotation_deg := _move_ui_inflight_rotation
+	_move_ui_inflight_id = 0
+	_move_ui_inflight_x = 0.0
+	_move_ui_inflight_z = 0.0
+	_move_ui_inflight_rotation = 0
+	_move_ui_refused += 1
+	_move_ui_last_code = code
+	_move_ui_last_message = detail
+	var tracked: Dictionary = _move_ui_tracked.get(placement_id, {})
+	var current_center := _move_ui_current_center(placement_id)
+	var current_rotation := _move_ui_current_rotation(placement_id)
+	var current_rotation_text := (
+		str(int(current_rotation.get("rotation", 0)))
+		if bool(current_rotation.get("known", false))
+		else "-"
+	)
+	var current_checksum := (
+		str(tracked.get("placement_checksum", "-"))
+		if not tracked.is_empty()
+		else "-"
+	)
+	_move_ui_set_panel_status("refused", placement_id, x, z, rotation_deg, code, detail)
+	_set_status("Move refused: %s" % code)
+	_refresh_hud()
+	print((
+		"MP_MOVE_UI_REJECT status=ok id=%d x=%.1f z=%.1f rotation=%d code=%s"
+		+ " message=%s current_x=%.1f current_z=%.1f current_rotation=%s"
+		+ " tick=%d placement_checksum=%s world_checksum=%s"
+	) % [
+		placement_id,
+		x,
+		z,
+		rotation_deg,
+		code,
+		_move_ui_marker_text(detail),
+		current_center.x,
+		current_center.y,
+		current_rotation_text,
+		_last_tick,
+		current_checksum,
+		_last_checksum if not _last_checksum.is_empty() else "-",
+	])
+	_phase = Phase.MOVE_UI_ACTIVE
+	_arm_deadline(_timeout_ms)
+	_move_ui_advance()
+
+func _move_ui_summary_marker_text() -> String:
+	var center := Vector2.ZERO
+	var rotation_text := "-"
+	if _move_ui_selected_id > 0:
+		center = _move_ui_current_center(_move_ui_selected_id)
+		var rotation_info := _move_ui_current_rotation(_move_ui_selected_id)
+		if bool(rotation_info.get("known", false)):
+			rotation_text = str(int(rotation_info.get("rotation", 0)))
+	return (
+		"MP_MOVE_UI status=ok id=%d name=%s center=%.1f,%.1f rotation=%s"
+		+ " pending_x=%.1f pending_z=%.1f pending_rotation=%d actions=%d"
+		+ " accepted=%d changed=%d unchanged=%d refused=%d select_refused=%d"
+		+ " commands=%d tick=%d world_checksum=%s"
+	) % [
+		_move_ui_selected_id,
+		_move_ui_marker_text(_move_ui_selected_name),
+		center.x,
+		center.y,
+		rotation_text,
+		_move_ui_pending_x,
+		_move_ui_pending_z,
+		_move_ui_pending_rotation,
+		_move_ui_actions_run,
+		_move_ui_accepted,
+		_move_ui_changed,
+		_move_ui_unchanged,
+		_move_ui_refused,
+		_move_ui_select_refused,
+		_move_ui_commands_sent,
+		_last_tick,
+		_last_checksum if not _last_checksum.is_empty() else "-",
+	]
+
+func _move_ui_panel_a11y_failure(snapshot: Dictionary) -> String:
+	for key in MOVE_UI_A11Y_KEYS:
+		var entry: Dictionary = snapshot.get(key, {})
+		var label := str(entry.get("name", ""))
+		var description := str(entry.get("description", ""))
+		if label.strip_edges().is_empty() or description.strip_edges().is_empty():
+			return "%s_empty" % key
+		if label.length() > MOVE_UI_A11Y_LIMIT or description.length() > MOVE_UI_A11Y_LIMIT:
+			return "%s_length" % key
+		if label.contains("!base.ui.") or description.contains("!base.ui."):
+			return "%s_leak" % key
+	return ""
+
+func _move_ui_panel_a11y_checks(snapshot: Dictionary) -> int:
+	var failure := _move_ui_panel_a11y_failure(snapshot)
+	if not failure.is_empty():
+		return -1
+	return MOVE_UI_A11Y_KEYS.size()
+
+## Deterministic smoke coverage for the move panel's localized bounded
+## accessibility, tooltips, focusability, live-region states, grid snapping,
+## clamping, rotation wrap, and RTL root mirroring. Mutates only local panel
+## presentation and restores it before returning.
+func _run_move_ui_panel_checks() -> bool:
+	if _move_ui_panel == null:
+		_fail("move_ui_panel_missing")
+		return false
+	var checks := 0
+	var snap: Dictionary = _move_ui_panel.accessibility_snapshot()
+	var count := _move_ui_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("move_ui_a11y_en_%s" % _move_ui_panel_a11y_failure(snap))
+		return false
+	checks += count
+	for key in MOVE_UI_BUTTON_KEYS:
+		var entry: Dictionary = snap.get(key, {})
+		if str(entry.get("focus_mode", "")) != "all" or not bool(entry.get("reachable", false)):
+			_fail("move_ui_a11y_focus_%s" % key)
+			return false
+		if str(entry.get("tooltip", "")).strip_edges().is_empty():
+			_fail("move_ui_a11y_tooltip_%s" % key)
+			return false
+		var button: Button = _move_ui_panel.get_node(str(MOVE_UI_BUTTON_PATHS[key]))
+		if button.focus_neighbor_left.is_empty() or button.focus_neighbor_right.is_empty():
+			_fail("move_ui_a11y_focus_neighbors_%s" % key)
+			return false
+		checks += 1
+	var focused = get_viewport().gui_get_focus_owner()
+	if focused == null or not _move_ui_panel.is_ancestor_of(focused):
+		_fail("move_ui_a11y_focus_apply")
+		return false
+	checks += 1
+	for key in MOVE_UI_DATA_KEYS:
+		var entry: Dictionary = snap.get(key, {})
+		if not bool(entry.get("text_direction_ltr", false)):
+			_fail("move_ui_a11y_data_ltr_%s" % key)
+			return false
+		checks += 1
+	var en_title := str(snap["title"].get("text", ""))
+	var en_prev := str(snap["prev_building"].get("text", ""))
+	var saved_locale := str(_move_ui_panel.snapshot().get("locale", "en"))
+	_move_ui_panel.set_locale("de")
+	snap = _move_ui_panel.accessibility_snapshot()
+	count = _move_ui_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("move_ui_a11y_de_%s" % _move_ui_panel_a11y_failure(snap))
+		return false
+	checks += count
+	if (
+		str(snap["title"].get("text", "")) == en_title
+		or str(snap["prev_building"].get("text", "")) == en_prev
+	):
+		_fail("move_ui_a11y_de_diff")
+		return false
+	checks += 1
+	_move_ui_panel.set_state(
+		1, "Long".repeat(60), Vector2(16.0, -32.0), 90, false, "",
+		16.0, -32.0, 270, 0, 4
+	)
+	_move_ui_panel.set_status(
+		"refused", 1, 16.0, -32.0, 270, "PLACEMENT_OVERLAP", "Message ".repeat(40)
+	)
+	snap = _move_ui_panel.accessibility_snapshot()
+	count = _move_ui_panel_a11y_checks(snap)
+	if count < 0:
+		_fail("move_ui_a11y_long_%s" % _move_ui_panel_a11y_failure(snap))
+		return false
+	checks += count
+	if str(snap["status"].get("live", "")) != "assertive":
+		_fail("move_ui_a11y_refused_live")
+		return false
+	checks += 1
+	_move_ui_panel.set_status("accepted", 1, 64.0, 32.0, 90)
+	snap = _move_ui_panel.accessibility_snapshot()
+	if str(snap["status"].get("live", "")) != "polite":
+		_fail("move_ui_a11y_accepted_live")
+		return false
+	checks += 1
+	_move_ui_panel.set_state(
+		1, "House", Vector2(16.0, 16.0), 0, false, "", 64.4, 31.6, 0, 0, 4
+	)
+	var snapped: Dictionary = _move_ui_panel.snapshot()
+	if (
+		not is_equal_approx(float(snapped.get("pending_x", 0.0)), 64.0)
+		or not is_equal_approx(float(snapped.get("pending_z", 0.0)), 32.0)
+	):
+		_fail("move_ui_grid_snap")
+		return false
+	checks += 1
+	if (
+		not _move_ui_panel.press_x_plus()
+		or not is_equal_approx(float(_move_ui_panel.snapshot().get("pending_x", 0.0)), 65.0)
+	):
+		_fail("move_ui_nudge_x")
+		return false
+	checks += 1
+	if (
+		not _move_ui_panel.press_z_minus()
+		or not is_equal_approx(float(_move_ui_panel.snapshot().get("pending_z", 0.0)), 31.0)
+	):
+		_fail("move_ui_nudge_z")
+		return false
+	checks += 1
+	if (
+		not _move_ui_panel.press_rotate()
+		or int(_move_ui_panel.snapshot().get("pending_rotation", -1)) != 90
+	):
+		_fail("move_ui_rotate")
+		return false
+	checks += 1
+	_move_ui_panel.set_state(
+		1, "House", Vector2(1000000.0, 1000000.0), 0, true, "",
+		1000000.0, 1000000.0, 0, 0, 4
+	)
+	if (
+		_move_ui_panel.press_x_plus()
+		or not is_equal_approx(float(_move_ui_panel.snapshot().get("pending_x", 0.0)), 1000000.0)
+	):
+		_fail("move_ui_clamp_max")
+		return false
+	checks += 1
+	_move_ui_panel.set_state(
+		1, "House", Vector2(16.0, 16.0), 0, true, "", 16.0, 16.0, 270, 0, 4
+	)
+	if (
+		not _move_ui_panel.press_rotate()
+		or int(_move_ui_panel.snapshot().get("pending_rotation", -1)) != 0
+	):
+		_fail("move_ui_rotate_wrap")
+		return false
+	checks += 1
+	_move_ui_panel.apply_direction("rtl")
+	if int(_move_ui_panel.layout_direction) != Control.LAYOUT_DIRECTION_RTL:
+		_fail("move_ui_rtl_direction")
+		return false
+	checks += 1
+	_move_ui_panel.apply_direction("ltr")
+	_move_ui_panel.set_locale(saved_locale)
+	_move_ui_refresh_panel()
+	print("MP_MOVE_UI_A11Y status=ok checks=%d" % checks)
+	return true
+
+func _move_ui_finish() -> void:
+	if _finished:
+		return
+	if _smoke and not _run_move_ui_panel_checks():
+		return
+	_move_ui_marker = _move_ui_summary_marker_text()
+	print(_move_ui_marker)
+	_set_status("Move UI complete; disconnecting.")
+	if not _send({"type": "disconnect"}):
+		return
+	_phase = Phase.DISCONNECT_SENT
+	_arm_deadline(_timeout_ms)
+
+func _on_move_ui_building_step_requested(step: int) -> void:
+	if not _move_ui or _phase != Phase.MOVE_UI_ACTIVE or not _move_ui_actions.is_empty():
+		return
+	if _buildings.is_empty():
+		return
+	var index := _move_ui_selected_index()
+	if index < 0:
+		index = 0 if step >= 0 else _buildings.size() - 1
+	else:
+		index = posmod(index + step, _buildings.size())
+	_move_ui_apply_selection(_buildings[index], false)
+	_set_status("Move UI: building #%d selected." % _move_ui_selected_id)
+
+func _on_move_ui_pending_changed(x: float, z: float, rotation_deg: int) -> void:
+	if not _move_ui or _phase != Phase.MOVE_UI_ACTIVE or not _move_ui_actions.is_empty():
+		return
+	_move_ui_pending_x = clampf(
+		roundf(x / MOVE_UI_GRID_M) * MOVE_UI_GRID_M,
+		-MOVE_UI_MAX_COORD,
+		MOVE_UI_MAX_COORD,
+	)
+	_move_ui_pending_z = clampf(
+		roundf(z / MOVE_UI_GRID_M) * MOVE_UI_GRID_M,
+		-MOVE_UI_MAX_COORD,
+		MOVE_UI_MAX_COORD,
+	)
+	var rotation := PlacementUI.canonical_rotation(rotation_deg)
+	_move_ui_pending_rotation = rotation if rotation >= 0 else 0
+	_move_ui_set_panel_status(
+		"pending",
+		_move_ui_selected_id,
+		_move_ui_pending_x,
+		_move_ui_pending_z,
+		_move_ui_pending_rotation,
+	)
+	_set_status("Move UI: pending target not sent.")
+
+func _on_move_ui_apply_requested(x: float, z: float, rotation_deg: int) -> void:
+	if not _move_ui or _phase != Phase.MOVE_UI_ACTIVE or not _move_ui_actions.is_empty():
+		return
+	if _move_ui_selected_id < 1:
+		return
+	_move_ui_pending_x = x
+	_move_ui_pending_z = z
+	var rotation := PlacementUI.canonical_rotation(rotation_deg)
+	_move_ui_pending_rotation = rotation if rotation >= 0 else 0
+	_move_ui_apply()
+
+func _on_move_ui_cancel_requested() -> void:
+	if not _move_ui or _phase != Phase.MOVE_UI_ACTIVE or not _move_ui_actions.is_empty():
+		return
+	_move_ui_finish()
 
 func _on_goodbye() -> void:
 	if _phase == Phase.CHAT_RECONNECT_WAIT_DISCONNECT:
@@ -8452,6 +9581,26 @@ func _assert_recipe_main_view() -> bool:
 		return false
 	return _assert_hud_fields()
 
+## Move UI mode runs against a placement-backed fixture world, so the view has
+## the authoritative placement building count instead of the synthetic four.
+func _assert_move_ui_main_view() -> bool:
+	if _roads.size() != ROAD_PLAN.size() or _truncated:
+		_fail("assert_move_ui_main_roads_%d" % _roads.size())
+		return false
+	if _road_count() != ROAD_PLAN.size():
+		_fail("assert_move_ui_main_road_render_%d" % _road_count())
+		return false
+	if _buildings.is_empty() or _buildings_truncated:
+		_fail("assert_move_ui_main_buildings_%d" % _buildings.size())
+		return false
+	if _building_count() != _buildings.size():
+		_fail("assert_move_ui_main_building_render_%d" % _building_count())
+		return false
+	if _camera == null or _grid_lines <= 0:
+		_fail("assert_move_ui_main_scene_nodes")
+		return false
+	return _assert_hud_fields()
+
 ## Fixture-world mode runs against an authoritative placement save (for example
 ## `townsmith-server --move-fixture`), so the view carries placement-backed
 ## buildings instead of the synthetic four.
@@ -8848,6 +9997,12 @@ func set_locale(code: String) -> String:
 	if _recipe_panel != null and is_instance_valid(_recipe_panel) \
 			and _recipe_panel.has_method("set_locale"):
 		_recipe_panel.set_locale(resolved)
+	if _road_width_panel != null and is_instance_valid(_road_width_panel) \
+			and _road_width_panel.has_method("set_locale"):
+		_road_width_panel.set_locale(resolved)
+	if _move_ui_panel != null and is_instance_valid(_move_ui_panel) \
+			and _move_ui_panel.has_method("set_locale"):
+		_move_ui_panel.set_locale(resolved)
 	_apply_ui_direction()
 	return resolved
 
@@ -8871,6 +10026,12 @@ func apply_direction(direction: String) -> void:
 	if _recipe_panel != null and is_instance_valid(_recipe_panel) \
 			and _recipe_panel.has_method("apply_direction"):
 		_recipe_panel.apply_direction(normalized)
+	if _road_width_panel != null and is_instance_valid(_road_width_panel) \
+			and _road_width_panel.has_method("apply_direction"):
+		_road_width_panel.apply_direction(normalized)
+	if _move_ui_panel != null and is_instance_valid(_move_ui_panel) \
+			and _move_ui_panel.has_method("apply_direction"):
+		_move_ui_panel.apply_direction(normalized)
 
 
 func _apply_ui_direction() -> void:
@@ -9160,6 +10321,14 @@ func _phase_name() -> String:
 			return "road_width_snapshot_sent"
 		Phase.ROAD_WIDTH_VIEW_WAIT:
 			return "road_width_view_wait"
+		Phase.MOVE_UI_ACTIVE:
+			return "move_ui_active"
+		Phase.MOVE_UI_WAIT:
+			return "move_ui_wait"
+		Phase.MOVE_UI_SNAPSHOT_SENT:
+			return "move_ui_snapshot_sent"
+		Phase.MOVE_UI_VIEW_WAIT:
+			return "move_ui_view_wait"
 		Phase.PLACE_SENT:
 			return "place_sent"
 		Phase.MOVE_SENT:
