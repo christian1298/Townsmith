@@ -124,6 +124,7 @@ func _mutator_cases(s: int, package: String) -> Array:
 	return [
 		["world_place_blueprint", "dict", "world_place_blueprint", [s, package, 169.0, 125.0, 0]],
 		["world_move_placement", "dict", "world_move_placement", [s, 1, 150.0, 125.0, 0]],
+		["world_move_placements_batch", "dict", "world_move_placements_batch", [s, PackedInt64Array([1]), PackedFloat64Array([150.0]), PackedFloat64Array([125.0]), PackedInt64Array([0])]],
 		["world_remove_placement", "bool", "world_remove_placement", [1]],
 		["world_clear_placements", "bool", "world_clear_placements", []],
 		["edit_placement_voxels", "json", "edit_placement_voxels", ["1", "[]"]],
@@ -316,6 +317,7 @@ func _init() -> void:
 		_ok(typeof(result) == TYPE_DICTIONARY and bool(result.get("ok", false)), "read.ok", str(result))
 	var previews: Array = [
 		reader.world_validate_placement(SEED, package, 169.0, 150.0, 0),
+		reader.world_validate_moves_batch(SEED, PackedInt64Array([1]), PackedFloat64Array([169.0]), PackedFloat64Array([125.0]), PackedInt64Array([0])),
 		reader.world_bulldoze_preview(SEED, 1),
 		reader.repair_preview(SEED, 1),
 		reader.world_repair_all_preview(SEED),
